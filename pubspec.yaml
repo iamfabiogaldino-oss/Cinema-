@@ -1,6 +1,6 @@
 name: iptv_tv
 publish_to: none
-version: 2.0.0+2
+version: 3.0.0+3
 environment:
   sdk: ">=3.4.0 <4.0.0"
 dependencies:
@@ -17,3 +17,7 @@ dependencies:
   media_kit_libs_video: ^1.0.5
 flutter:
   uses-material-design: true
+  assets:
+    - assets/logo.png
+    - assets/icon.png
+    - assets/banner.png
