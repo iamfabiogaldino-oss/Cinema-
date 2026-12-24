@@ -49,6 +49,81 @@ jobs:
           M=app/android/app/src/main/AndroidManifest.xml
           sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <application android:usesCleartextTraffic="true"|' $M
           sed -i 's|android:label="iptv_tv"|android:label="Fsociedade"|' $M
+          # atualizacao dentro do app: permissao + FileProvider + canal nativo
+          sed -i 's|<uses-permission android:name="android.permission.INTERNET"/>|&\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>|' $M
+          sed -i 's|</application>|<provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.fileprovider" android:exported="false" android:grantUriPermissions="true"><meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths"/></provider></application>|' $M
+          mkdir -p app/android/app/src/main/res/xml
+          cat > app/android/app/src/main/res/xml/file_paths.xml <<'XMLEOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <paths>
+              <cache-path name="cache" path="." />
+              <files-path name="files" path="." />
+          </paths>
+          XMLEOF
+          cat > app/android/app/src/main/kotlin/com/example/iptv_tv/MainActivity.kt <<'KOTEOF'
+          package com.example.iptv_tv
+
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Build
+          import android.provider.Settings
+          import androidx.core.content.FileProvider
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+          import java.io.File
+
+          class MainActivity : FlutterActivity() {
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+                  super.configureFlutterEngine(flutterEngine)
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "fsociedade/update")
+                      .setMethodCallHandler { call, result ->
+                          when (call.method) {
+                              "versionCode" -> {
+                                  val info = packageManager.getPackageInfo(packageName, 0)
+                                  val code = if (Build.VERSION.SDK_INT >= 28) {
+                                      info.longVersionCode
+                                  } else {
+                                      @Suppress("DEPRECATION") info.versionCode.toLong()
+                                  }
+                                  result.success(code.toInt())
+                              }
+                              "installApk" -> {
+                                  val canInstall = Build.VERSION.SDK_INT < 26 ||
+                                      packageManager.canRequestPackageInstalls()
+                                  if (!canInstall) {
+                                      result.success("permission")
+                                  } else {
+                                      val path = call.argument<String>("path") ?: ""
+                                      val uri = FileProvider.getUriForFile(
+                                          this, "$packageName.fileprovider", File(path)
+                                      )
+                                      val intent = Intent(Intent.ACTION_VIEW).apply {
+                                          setDataAndType(
+                                              uri,
+                                              "application/vnd.android.package-archive"
+                                          )
+                                          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                      }
+                                      startActivity(intent)
+                                      result.success("ok")
+                                  }
+                              }
+                              "openInstallSettings" -> {
+                                  val intent = Intent(
+                                      Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                      Uri.parse("package:$packageName")
+                                  ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                  startActivity(intent)
+                                  result.success("ok")
+                              }
+                              else -> result.notImplemented()
+                          }
+                      }
+              }
+          }
+          KOTEOF
           sed -i 's|<category android:name="android.intent.category.LAUNCHER"/>|&<category android:name="android.intent.category.LEANBACK_LAUNCHER"/>|' $M
           # banner da Fire TV + ícone do Fsociedade no manifesto
           if [ -f assets/banner.png ]; then
