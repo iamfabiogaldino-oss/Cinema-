@@ -50,7 +50,7 @@ jobs:
           sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <application android:usesCleartextTraffic="true"|' $M
           sed -i 's|android:label="iptv_tv"|android:label="Fsociedade"|' $M
           # atualizacao dentro do app: permissao + FileProvider + canal nativo
-          sed -i 's|<uses-permission android:name="android.permission.INTERNET"/>|&\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>|' $M
+          sed -i 's|<uses-permission android:name="android.permission.INTERNET"/>|&\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>\n    <uses-permission android:name="android.permission.WAKE_LOCK"/>|' $M
           sed -i 's|</application>|<provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.fileprovider" android:exported="false" android:grantUriPermissions="true"><meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths"/></provider></application>|' $M
           mkdir -p app/android/app/src/main/res/xml
           cat > app/android/app/src/main/res/xml/file_paths.xml <<'XMLEOF'
@@ -63,10 +63,13 @@ jobs:
           cat > app/android/app/src/main/kotlin/com/example/iptv_tv/MainActivity.kt <<'KOTEOF'
           package com.example.iptv_tv
 
+          import android.content.Context
           import android.content.Intent
           import android.net.Uri
           import android.os.Build
+          import android.os.PowerManager
           import android.provider.Settings
+          import android.view.WindowManager
           import androidx.core.content.FileProvider
           import io.flutter.embedding.android.FlutterActivity
           import io.flutter.embedding.engine.FlutterEngine
@@ -74,8 +77,62 @@ jobs:
           import java.io.File
 
           class MainActivity : FlutterActivity() {
+              private var screenWakeLock: PowerManager.WakeLock? = null
+
+              // Fire OS: flag da janela + wake lock de tela. Só a flag
+              // nem sempre segura a espera do Fire Stick durante o vídeo.
+              @Suppress("DEPRECATION")
+          private fun setKeepScreenOn(enabled: Boolean) {
+                  runOnUiThread {
+                      if (enabled) {
+                          window.addFlags(
+                              WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                          )
+                          val pm = getSystemService(Context.POWER_SERVICE)
+                              as PowerManager
+                          val lock = screenWakeLock ?: pm.newWakeLock(
+                              PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                                  PowerManager.ON_AFTER_RELEASE,
+                              "Fsociedade:Player"
+                          ).also {
+                              it.setReferenceCounted(false)
+                              screenWakeLock = it
+                          }
+                          // 4h por aquisição; o Dart renova a cada minuto
+                          // enquanto reproduz e libera ao pausar/fechar.
+                          lock.acquire(4 * 60 * 60 * 1000L)
+                      } else {
+                          window.clearFlags(
+                              WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                          )
+                          try {
+                              if (screenWakeLock?.isHeld == true) {
+                                  screenWakeLock?.release()
+                              }
+                          } catch (_: RuntimeException) {
+                          }
+                      }
+                  }
+              }
+
+              override fun onDestroy() {
+                  setKeepScreenOn(false)
+                  super.onDestroy()
+              }
+
               override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
                   super.configureFlutterEngine(flutterEngine)
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "fsociedade/screen")
+                      .setMethodCallHandler { call, result ->
+                          if (call.method == "setKeepScreenOn") {
+                              setKeepScreenOn(
+                                  call.argument<Boolean>("enabled") ?: false
+                              )
+                              result.success(null)
+                          } else {
+                              result.notImplemented()
+                          }
+                      }
                   MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "fsociedade/update")
                       .setMethodCallHandler { call, result ->
                           when (call.method) {
