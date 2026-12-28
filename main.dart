@@ -2140,6 +2140,11 @@ class EnrichmentQueue {
     if (_queue.isNotEmpty) unawaited(_run());
   }
 
+  static void clearPending() {
+    _queue.clear();
+    _queued.clear();
+  }
+
   static Future<void> _run() async {
     if (_running) return;
     _running = true;
@@ -3403,7 +3408,8 @@ String encodeCache(List<Item> items) {
 // credencial — só hashes vão p/ nome do arquivo e metadados.
 const _fullCacheMaxBytes = 120 * 1024 * 1024; // teto por lista
 const _fullCacheTotalMaxBytes = 192 * 1024 * 1024; // teto no Lite
-const _providerCheckInterval = Duration(minutes: 30);
+const _providerCheckInterval =
+    Duration(hours: 12); // lista salva manda; novidade só 2x/dia
 
 String _fnvHex(String input) {
   // FNV-1a 32 bits em dois canais (chave curta e estável)
@@ -3761,8 +3767,8 @@ void scheduleProviderCheck({Duration? delay}) {
   if (enabledSources().isEmpty) return;
   var wait = delay;
   if (wait == null) {
-    // dispara quando a conferência vence (30 min da última),
-    // não 30 min depois de cada abertura
+    // dispara quando a conferência vence (12 h da última),
+    // não a cada abertura
     final actives = enabledSources();
     final last = actives.isEmpty
         ? 0
@@ -4822,7 +4828,8 @@ Future<void> _loadSourceItems(
     // entra direto completa. Só grava completo de verdade —
     // parcial preservado nunca sobrescreve o salvo.
     if (AppState.catalogComplete && fingerprint != null) {
-      unawaited(saveFullCatalogCache(s, AppState.items, fingerprint));
+      await saveFullCatalogCache(s, AppState.items,
+          fingerprint); // garante 1ª vez salva antes de seguir
       scheduleProviderCheck();
     }
     // cache enxuto p/ a próxima abertura imediata (escolhido no
@@ -5756,6 +5763,103 @@ class AudioBadge extends StatelessWidget {
   }
 }
 
+/// Cache de capas em disco: capa baixada uma vez fica no aparelho
+/// (files/cinemax_covers) e nas próximas aberturas entra do arquivo,
+/// sem rede nem espera. Teto com poda dos mais antigos.
+class CoverDiskCache {
+  static Directory? _dir;
+  static final _fetching = <String>{};
+  static int _sincePrune = 0;
+
+  static Future<void> init() async {
+    for (final base in [
+      '${Directory.systemTemp.parent.path}/files/cinemax_covers',
+      '${Directory.systemTemp.path}/cinemax_covers',
+    ]) {
+      try {
+        final d = Directory(base);
+        await d.create(recursive: true);
+        _dir = d;
+        return;
+      } catch (_) {}
+    }
+  }
+
+  static File? fileFor(String url) {
+    final d = _dir;
+    if (d == null) return null;
+    // hash estável simples (2 canais FNV) — nome sem URL/credencial
+    var h1 = 0x811c9dc5, h2 = 0x01000193;
+    for (final c in url.codeUnits) {
+      h1 = ((h1 ^ c) * 0x01000193) & 0xffffffff;
+      h2 = ((h2 ^ (c + 0x9e37)) * 0x85ebca6b) & 0xffffffff;
+    }
+    return File(
+        '${d.path}/${h1.toRadixString(16)}_${h2.toRadixString(16)}.img');
+  }
+
+  static void fetch(String url) {
+    final f = fileFor(url);
+    if (f == null || !_fetching.add(url)) return;
+    unawaited(() async {
+      try {
+        if (await f.exists() && await f.length() > 0) return;
+        final res = await http.get(Uri.parse(url), headers: const {
+          'User-Agent': 'Cinemax/3.0 (Android TV)',
+        }).timeout(const Duration(seconds: 20));
+        final type = res.headers['content-type'] ?? '';
+        if (res.statusCode != 200 ||
+            res.bodyBytes.length < 500 ||
+            res.bodyBytes.length > 4 * 1024 * 1024 ||
+            (type.isNotEmpty && !type.startsWith('image/'))) {
+          return;
+        }
+        final tmp = File('${f.path}.tmp');
+        await tmp.writeAsBytes(res.bodyBytes, flush: true);
+        await tmp.rename(f.path);
+        if (++_sincePrune >= 100) {
+          _sincePrune = 0;
+          unawaited(_prune());
+        }
+      } catch (_) {
+        // sem disco/rede: capa segue pela rede, sem travar
+      } finally {
+        _fetching.remove(url);
+      }
+    }());
+  }
+
+  static Future<void> _prune() async {
+    try {
+      final d = _dir;
+      if (d == null) return;
+      final files = <File>[];
+      var total = 0;
+      await for (final e in d.list()) {
+        if (e is File && e.path.endsWith('.img')) {
+          files.add(e);
+          total += await e.length();
+        }
+      }
+      const cap = 150 * 1024 * 1024;
+      if (total <= cap && files.length <= 2500) return;
+      final stats = <(File, DateTime, int)>[];
+      for (final f in files) {
+        final st = await f.stat();
+        stats.add((f, st.modified, st.size));
+      }
+      stats.sort((a, b) => a.$2.compareTo(b.$2));
+      var count = files.length;
+      for (final (f, _, size) in stats) {
+        if (total <= cap && count <= 2500) break;
+        await f.delete().catchError((_) => f);
+        total -= size;
+        count--;
+      }
+    } catch (_) {}
+  }
+}
+
 /// Imagem de arte com conferência de proporção real: se a candidata
 /// carregar comprida demais p/ pôster ou vertical demais p/ backdrop
 /// (ou falhar), tenta a próxima limpa e enfileira enriquecimento.
@@ -5818,15 +5922,25 @@ class _ArtworkImageState extends State<ArtworkImage> {
 
   bool _ratioOk(double ratio) => widget.backdrop ? ratio >= 1.2 : ratio <= 1.35;
 
-  ImageProvider _provider(String url) => ResizeImage(
-        NetworkImage(url),
-        width: widget.cacheWidth,
-        height: widget.cacheHeight,
-        // fit: limita os dois lados sem distorcer nem decodificar a
-        // imagem original gigante da lista. exact esticava o decode
-        // e ainda escondia a proporção real do probe.
-        policy: ResizeImagePolicy.fit,
-      );
+  ImageProvider _provider(String url) {
+    final cached = CoverDiskCache.fileFor(url);
+    final ImageProvider base;
+    if (cached != null && cached.existsSync() && cached.lengthSync() > 0) {
+      base = FileImage(cached); // capa salva: sem rede, na hora
+    } else {
+      CoverDiskCache.fetch(url); // baixa 1x e guarda p/ próximas
+      base = NetworkImage(url);
+    }
+    return ResizeImage(
+      base,
+      width: widget.cacheWidth,
+      height: widget.cacheHeight,
+      // fit: limita os dois lados sem distorcer nem decodificar a
+      // imagem original gigante da lista. exact esticava o decode
+      // e ainda escondia a proporção real do probe.
+      policy: ResizeImagePolicy.fit,
+    );
+  }
 
   void _next() {
     _loadTimer?.cancel();
@@ -5953,8 +6067,10 @@ class _ArtworkImageState extends State<ArtworkImage> {
         // imagem válida, mas minúscula: trata como capa quebrada e
         // cai p/ próxima candidata/TMDB. Logo de canal ao vivo
         // pode ser pequeno de verdade: fica fora desta regra.
-        final tinyPlaceholder =
-            widget.backdrop ? (w < 200 && h < 160) : (w < 170 && h < 190);
+        // info.image já vem reduzido pelo ResizeImage p/ o slot
+        // (~112x169 no pôster): limiar antigo rejeitava TODA capa.
+        // Só imagem realmente minúscula é placeholder quebrado.
+        final tinyPlaceholder = w < 40 && h < 40;
         if (widget.item.kind != Kind.live && tinyPlaceholder && mounted) {
           if (_idx < widget.candidates.length - 1) {
             _next();
@@ -13754,15 +13870,20 @@ class _HomePageState extends State<HomePage> {
         _delayedRefreshTimer?.cancel();
         // Cache enxuto completa logo (2s). Catálogo completo
         // salvo abre na hora e só confere novidade do provedor
-        // atrás, quando a conferência vence (30 min) — conteúdo
+        // atrás, quando a conferência vence (12 h) — conteúdo
         // novo entra sozinho, sem baixar tudo a cada abertura.
         final checkDue =
             !AppState.catalogComplete || sources.any(providerCheckDue);
-        if (!checkDue) {
-          scheduleProviderCheck();
+        if (!checkDue || AppState.catalogComplete) {
+          // Lista completa salva abre e fica: conferência de
+          // novidade só depois de 10 min de uso, sem disputar
+          // abertura/navegação/capas (trava/fechamento no Lite).
+          scheduleProviderCheck(
+              delay: AppState.catalogComplete
+                  ? const Duration(minutes: 10)
+                  : null);
         } else
-          _delayedRefreshTimer =
-              Timer(Duration(seconds: AppState.catalogComplete ? 8 : 2), () {
+          _delayedRefreshTimer = Timer(const Duration(seconds: 2), () {
             if (!mounted) return;
             if (playerPlaying.value || topRouteIsPlayer.value) {
               // tenta de novo depois do vídeo, sem perder a completação
@@ -13784,7 +13905,7 @@ class _HomePageState extends State<HomePage> {
                 .catchError((_) {}));
           });
         _delayedWorkTimer?.cancel();
-        _delayedWorkTimer = Timer(const Duration(seconds: 12), () {
+        _delayedWorkTimer = Timer(const Duration(seconds: 45), () {
           if (!mounted || playerPlaying.value) return;
           for (final src in sources) unawaited(refreshEpg(src));
           final cat = AppState.catalog;
@@ -16361,12 +16482,24 @@ class _SplashPageState extends State<SplashPage> {
 }
 
 // ---------------- app ----------------
+/// Pressão de memória no Lite: solta imagens/fila antes que o
+/// sistema mate o app (fechando sozinho).
+class _MemoryGuard with WidgetsBindingObserver {
+  @override
+  void didHaveMemoryPressure() {
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
+    EnrichmentQueue.clearPending();
+  }
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // Fire TV Lite: cache de imagens bem enxuto (cards menores e
   // decode limitado; Hero/detalhes no máximo 960x540).
-  PaintingBinding.instance.imageCache.maximumSize = 72;
-  PaintingBinding.instance.imageCache.maximumSizeBytes = 12 << 20;
+  PaintingBinding.instance.imageCache.maximumSize = 48;
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 8 << 20;
+  WidgetsBinding.instance.addObserver(_MemoryGuard());
   MediaKit.ensureInitialized();
   // Erro inesperado de UI/imagem não fecha o app no Fire Stick:
   // registra, mostra fallback discreto e segue navegável.
@@ -16387,10 +16520,12 @@ Future<void> main() async {
         ),
       );
   prefs = await SharedPreferences.getInstance();
+  await CoverDiskCache.init()
+      .timeout(const Duration(seconds: 2), onTimeout: () {});
   _initStabilityMode();
   if (stabilitySafeMode) {
-    PaintingBinding.instance.imageCache.maximumSize = 36;
-    PaintingBinding.instance.imageCache.maximumSizeBytes = 8 << 20;
+    PaintingBinding.instance.imageCache.maximumSize = 24;
+    PaintingBinding.instance.imageCache.maximumSizeBytes = 5 << 20;
   }
   // tema único clean: apaga escolha antiga de tema, se existir
   prefs.remove('theme_id');
