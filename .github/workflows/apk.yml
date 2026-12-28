@@ -83,6 +83,9 @@ jobs:
           sed -i 's|android:label="iptv_tv"|android:label="Cinemax"|' $M
           # atualizacao dentro do app: permissao + FileProvider + canal nativo
           sed -i 's|<uses-permission android:name="android.permission.INTERNET"/>|&\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>\n    <uses-permission android:name="android.permission.WAKE_LOCK"/>|' $M
+          # TV sem toque: nao exigir touchscreen e declarar Leanback
+          # (required=false p/ tambem instalar fora da Fire TV)
+          sed -i 's|<uses-permission android:name="android.permission.INTERNET"/>|&\n    <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>\n    <uses-feature android:name="android.software.leanback" android:required="false"/>|' $M
           sed -i 's|</application>|<provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.fileprovider" android:exported="false" android:grantUriPermissions="true"><meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths"/></provider></application>|' $M
           mkdir -p app/android/app/src/main/res/xml
           cat > app/android/app/src/main/res/xml/file_paths.xml <<'XMLEOF'
@@ -257,10 +260,16 @@ jobs:
           open(p, 'w').write(s)
           PY
           else
-            echo "AVISO: secrets de assinatura ausentes; usando assinatura debug (atualizar pode exigir desinstalar)."
+            echo "ERRO: secrets de assinatura ausentes; abortando para nao gerar APK com assinatura debug (nao instalaria por cima)."
+            exit 1
           fi
-          # versionCode crescente por compilacao: atualizacao sempre instala por cima
-          sed -i "s/versionCode = flutter.versionCode/versionCode = $GITHUB_RUN_NUMBER/" app/android/app/build.gradle.kts
+          # versionCode alto e crescente: base 100000 + numero da compilacao.
+          # O Flutter soma 1000 (arm) / 2000 (arm64) no split-per-abi; a base
+          # alta evita downgrade se o aparelho tiver build arm64 (2xxx) ou se
+          # o contador de execucoes do workflow um dia reiniciar.
+          sed -i "s/versionCode = flutter.versionCode/versionCode = $((100000 + GITHUB_RUN_NUMBER))/" app/android/app/build.gradle.kts
+          grep -q "versionCode = 100" app/android/app/build.gradle.kts || { echo "ERRO: versionCode nao aplicado"; exit 1; }
+          grep "versionCode" app/android/app/build.gradle.kts
       - name: Compilar e publicar
         env:
           GH_TOKEN: ${{ github.token }}
