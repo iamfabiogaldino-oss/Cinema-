@@ -2773,38 +2773,219 @@ Future<XtreamResult> loadXtream(Source s, String pwd) async {
   );
 }
 
+/// Temporada declarada no cadastro da série ("Nome - Temporada 2",
+/// "Season 2", "S02"): painel que separa temporada em series_id
+/// próprio anuncia assim qual temporada aquela entrada guarda.
+int? seasonMarkerOf(Item it) {
+  if (it.season > 0) return it.season;
+  final t = '${it.name} ${it.group}';
+  final m = RegExp(
+    r'(?:temporada|season)\s*(\d{1,2})\b|\bS(\d{1,2})(?:\s*E\d|\b)',
+    caseSensitive: false,
+  ).firstMatch(t);
+  if (m == null) return null;
+  return int.tryParse(m.group(1) ?? m.group(2) ?? '');
+}
+
+int _intOf(dynamic v) =>
+    v is num ? v.toInt() : int.tryParse('${v ?? ''}'.trim()) ?? 0;
+
+/// Episódios de uma série Xtream, tolerante às variantes de painel:
+/// episodes como mapa temporada->lista, lista solta (temporada no
+/// episódio ou no título S02E03), lista de temporadas com episodes
+/// dentro, chave "season_2"/"Temporada 2", campos id/stream_id,
+/// episode_num/episode, info ausente ou não-mapa. Antes, qualquer
+/// variante fora do mapa simples caía em temporada 0 e a deduplicação
+/// por episódio descartava as temporadas seguintes.
 Future<List<Item>> loadXtreamEpisodes(Source s, String pwd, Item show) async {
   final base = xtreamBase(s);
   final data = await xtreamApi(s, pwd, 'get_series_info', {
     'series_id': show.xtreamSeriesId,
   });
   final out = <Item>[];
-  final episodes = (data['episodes'] ?? {}) as Map;
-  episodes.forEach((seasonKey, list) {
-    for (final ep in list as List) {
-      final ext = '${ep['container_extension'] ?? 'mp4'}';
-      final info = (ep['info'] ?? {}) as Map;
-      out.add(
-        Item(
-          name: '${ep['title'] ?? 'Episódio ${ep['episode_num']}'}',
-          group: show.group,
-          url: '$base/series/${s.user}/$pwd/${ep['id']}.$ext',
-          logo: '${info['movie_image'] ?? show.logo}',
-          kind: Kind.series,
-          series: cleanSeriesName(show.name),
-          season: int.tryParse('$seasonKey') ?? 0,
-          episode: int.tryParse('${ep['episode_num']}') ?? 0,
-          plot: '${info['plot'] ?? ''}',
-        ),
-      );
+  if (data is! Map) return out;
+  final showInfo = data['info'] is Map ? data['info'] as Map : const {};
+  final showLogo = '${showInfo['cover'] ?? showInfo['movie_image'] ?? ''}';
+
+  void addEpisode(Map ep, int inheritedSeason) {
+    final id = '${ep['id'] ?? ep['stream_id'] ?? ''}'.trim();
+    if (id.isEmpty || id == 'null') return;
+    final title = '${ep['title'] ?? ep['name'] ?? ''}'.trim();
+    var season =
+        _intOf(ep['season'] ?? ep['season_num'] ?? ep['season_number']);
+    if (season <= 0) season = inheritedSeason;
+    var episode =
+        _intOf(ep['episode_num'] ?? ep['episode'] ?? ep['ep_num'] ?? ep['num']);
+    final sx = RegExp(r'\bS(\d{1,2})[\s._-]*E(\d{1,3})\b', caseSensitive: false)
+        .firstMatch(title);
+    if (sx != null) {
+      if (season <= 0) season = int.parse(sx.group(1)!);
+      if (episode <= 0) episode = int.parse(sx.group(2)!);
     }
-  });
+    if (episode <= 0) {
+      final em = RegExp(r'(?:epis[oó]dio|episode|ep|cap[ií]tulo)\s*(\d{1,3})',
+              caseSensitive: false)
+          .firstMatch(title);
+      if (em != null) episode = int.parse(em.group(1)!);
+    }
+    final info = ep['info'] is Map ? ep['info'] as Map : const {};
+    final ext =
+        '${ep['container_extension'] ?? ep['extension'] ?? 'mp4'}'.trim();
+    out.add(
+      Item(
+        name: title.isEmpty ? 'Episódio $episode' : title,
+        group: show.group,
+        url: '$base/series/${s.user}/$pwd/$id.${ext.isEmpty ? 'mp4' : ext}',
+        logo: '${info['movie_image'] ?? info['cover'] ?? ''}'.isNotEmpty
+            ? '${info['movie_image'] ?? info['cover']}'
+            : (show.logo.isNotEmpty ? show.logo : showLogo),
+        kind: Kind.series,
+        series: cleanSeriesName(show.name),
+        season: season,
+        episode: episode,
+        plot: '${info['plot'] ?? ''}',
+        sourceId: show.sourceId,
+      ),
+    );
+  }
+
+  void collect(dynamic node, int inheritedSeason) {
+    if (node is Map) {
+      // episódio solto tem id; temporada-objeto tem episodes dentro
+      final inner = node['episodes'];
+      if (inner != null && node['id'] == null && node['stream_id'] == null) {
+        var season = _intOf(
+            node['season_number'] ?? node['season_num'] ?? node['season']);
+        if (season <= 0) {
+          final named = RegExp(r'(\d{1,2})')
+              .firstMatch('${node['name'] ?? node['title'] ?? ''}');
+          season = named == null ? inheritedSeason : int.parse(named.group(1)!);
+        }
+        collect(inner, season);
+        return;
+      }
+      if (node['id'] != null || node['stream_id'] != null) {
+        addEpisode(node, inheritedSeason);
+        return;
+      }
+      // mapa temporada -> lista (chave "1", "season_2", "Temporada 3")
+      node.forEach((key, value) {
+        final km = RegExp(r'(\d{1,2})').firstMatch('$key');
+        collect(value, km == null ? inheritedSeason : int.parse(km.group(1)!));
+      });
+    } else if (node is List) {
+      for (final e in node) {
+        collect(e, inheritedSeason);
+      }
+    }
+  }
+
+  collect(data['episodes'], 0);
+  if (out.isEmpty) collect(data['seasons'], 0);
+  // Entrada de temporada separada: o painel devolve os episódios
+  // como temporada 1 (ou 0) dentro do cadastro da Temporada N.
+  // Remapeia p/ a temporada declarada, senão todas colidem na 1.
+  final declared = seasonMarkerOf(show);
+  if (declared != null && declared > 1 && out.isNotEmpty) {
+    final returned = out.map((e) => e.season).toSet();
+    if (returned.every((v) => v <= 1)) {
+      for (var i = 0; i < out.length; i++) {
+        final e = out[i];
+        out[i] = Item(
+          name: e.name,
+          group: e.group,
+          url: e.url,
+          logo: e.logo,
+          kind: e.kind,
+          series: e.series,
+          season: declared,
+          episode: e.episode,
+          plot: e.plot,
+          rating: e.rating,
+          sourceId: e.sourceId,
+        );
+      }
+    }
+  }
   out.sort(
     (a, b) => a.season != b.season
         ? a.season.compareTo(b.season)
         : a.episode.compareTo(b.episode),
   );
   return out;
+}
+
+/// Todos os episódios da série, reunindo as temporadas mesmo quando
+/// o painel cadastra cada temporada como uma série separada (um
+/// series_id por temporada) ou distribui entre listas ativas.
+/// Também soma episódios M3U já agrupados no catálogo. Deduplica
+/// por temporada x episódio preferindo a entrada aberta.
+Future<List<Item>> loadSeriesEpisodesMerged(Item it) async {
+  final titleKey = seriesKey(it.series.isNotEmpty ? it.series : it.name);
+  final catalog = AppState.catalog;
+  final merged = <Item>[];
+  final seen = <String>{};
+  void addAll(List<Item> eps) {
+    for (final e in eps) {
+      if (e.episode > 0 && !seen.add('${e.season}x${e.episode}')) continue;
+      merged.add(e);
+    }
+  }
+
+  bool audioOk(Item e) =>
+      e.audioLabel == it.audioLabel ||
+      e.audioLabel == 'Áudio não informado' ||
+      it.audioLabel == 'Áudio não informado';
+  String yearOf(Item e) => _yearAnyRe.firstMatch(e.name)?.group(0) ?? '';
+
+  // irmãs Xtream: mesmo título limpo, áudio compatível, mesmo ano
+  // (quando informado) — a aberta primeiro p/ vencer a deduplicação
+  final siblings = <Item>[
+    if (it.xtreamSeriesId.isNotEmpty) it,
+    for (final e in catalog?.seriesEntriesByTitle[titleKey] ?? const <Item>[])
+      if (!(e.xtreamSeriesId == it.xtreamSeriesId &&
+              e.sourceId == it.sourceId) &&
+          audioOk(e) &&
+          (yearOf(e).isEmpty || yearOf(it).isEmpty || yearOf(e) == yearOf(it)))
+        e,
+  ].take(24).toList();
+
+  Object? primaryError;
+  final pwdBySource = <String, Future<String>>{};
+  Future<void> fetchSibling(Item show, {required bool primary}) async {
+    final src = AppState.sourceForItem(show);
+    if (src == null || src.type != 'xtream') return;
+    try {
+      final pwd = await (pwdBySource[src.id] ??= sourcePassword(src));
+      addAll(await loadXtreamEpisodes(src, pwd, show));
+    } catch (e) {
+      if (primary) primaryError = e;
+      // irmã que falhou não derruba as temporadas que vieram
+    }
+  }
+
+  if (siblings.isNotEmpty) {
+    await fetchSibling(siblings.first, primary: true);
+    // demais em lotes pequenos: painel limita conexões simultâneas
+    for (var i = 1; i < siblings.length; i += 4) {
+      await Future.wait([
+        for (final show in siblings.skip(i).take(4))
+          fetchSibling(show, primary: false),
+      ]);
+    }
+  }
+  // episódios M3U do catálogo completam o que o Xtream não trouxe
+  addAll([
+    for (final e in catalog?.episodesBySeries[titleKey] ?? const <Item>[])
+      if (audioOk(e)) e,
+  ]);
+  if (merged.isEmpty && primaryError != null) throw primaryError!;
+  merged.sort(
+    (a, b) => a.season != b.season
+        ? a.season.compareTo(b.season)
+        : a.episode.compareTo(b.episode),
+  );
+  return merged;
 }
 
 // ---------------- EPG (XMLTV) ----------------
@@ -2972,6 +3153,7 @@ class Catalog {
     this.genreRows,
     this.categoryRows, [
     this.cacheSubset = const [],
+    this.seriesEntriesByTitle = const {},
   ]);
   final List<Item> live, movies, series; // series já agrupada (1 cartão/série)
   final Map<String, Item> byKey;
@@ -2999,6 +3181,11 @@ class Catalog {
   // Cache enxuto de abertura, escolhido no isolate do catálogo
   // (antes a UI varria a lista inteira p/ montar o subconjunto).
   final List<Item> cacheSubset;
+  // Entradas Xtream de série por título limpo: painel que cadastra
+  // cada temporada como uma série separada ("Nome - Temporada 1",
+  // "Nome - Temporada 2", cada uma com seu series_id) mantém aqui
+  // TODAS as irmãs, p/ a tela de detalhes reunir as temporadas.
+  final Map<String, List<Item>> seriesEntriesByTitle;
 
   List<Item> ofKind(Kind? kind) => switch (kind) {
         Kind.live => live,
@@ -3346,6 +3533,18 @@ Catalog buildCatalog(List<Item> items) {
     ...cachePick(movies, 900),
     ...cachePick(seriesRaw, 900),
   ];
+  final seriesEntriesByTitle = <String, List<Item>>{};
+  for (final i in seriesRaw) {
+    if (i.xtreamSeriesId.isEmpty || i.url.isNotEmpty) continue;
+    final k = seriesKey(i.series.isNotEmpty ? i.series : i.name);
+    if (k.isEmpty) continue;
+    final list = seriesEntriesByTitle[k] ??= [];
+    if (list.length < 32 &&
+        !list.any((e) =>
+            e.xtreamSeriesId == i.xtreamSeriesId && e.sourceId == i.sourceId)) {
+      list.add(i);
+    }
+  }
   return Catalog(
     live,
     movies,
@@ -3367,6 +3566,7 @@ Catalog buildCatalog(List<Item> items) {
     genreRows,
     categoryRows,
     cacheSubset,
+    seriesEntriesByTitle,
   );
 }
 
@@ -4981,7 +5181,15 @@ Future<void> loadAllEnabledSources({
   final byId = <String, Item>{};
   for (final src in sources) {
     for (final it in AppState.sourceItems[src.id] ?? const <Item>[]) {
-      final key = '${it.contentId}|${it.audioLabel}';
+      // Entrada Xtream de série (temporada cadastrada separada):
+      // contentId limpa "Temporada N" e a união descartava as
+      // outras temporadas, sobrando só a 1ª. Mantém todas as
+      // entradas; o card único é trabalho do dedupeSeries.
+      final key = it.kind == Kind.series &&
+              it.xtreamSeriesId.isNotEmpty &&
+              it.url.isEmpty
+          ? 'xshow|${it.sourceId}|${it.xtreamSeriesId}'
+          : '${it.contentId}|${it.audioLabel}';
       final old = byId[key];
       if (old == null) {
         byId[key] = it;
@@ -6653,6 +6861,7 @@ class _PlayerPageState extends State<PlayerPage> {
   List<Item> episodesAll = const [];
   List<Item> queue = const [];
   bool _episodesLoading = false;
+  bool _episodesMergedTried = false;
 
   bool _goingNext = false;
   String _osdMsg = '';
@@ -7730,7 +7939,8 @@ class _PlayerPageState extends State<PlayerPage> {
   /// pulava para o próximo episódio.
   Future<void> _ensureEpisodes() async {
     if (item.kind != Kind.series || _episodesLoading) return;
-    if (episodesAll.length > 1 && queue.isNotEmpty) return;
+    // Já reuniu as temporadas uma vez e há fila: nada a buscar.
+    if (_episodesMergedTried && queue.isNotEmpty) return;
     _episodesLoading = true;
     try {
       var eps = episodesAll;
@@ -7738,23 +7948,12 @@ class _PlayerPageState extends State<PlayerPage> {
         final key = seriesKey(item.series.isNotEmpty ? item.series : item.name);
         eps = AppState.catalog?.episodesBySeries[key] ?? const <Item>[];
       }
-      if (eps.length <= 1 && AppState.source?.type == 'xtream') {
-        // acha a série no catálogo (o episódio retomado pode não
-        // carregar o id da série) e busca os episódios no servidor
-        final key = seriesKey(item.series.isNotEmpty ? item.series : item.name);
-        Item? show;
-        for (final c in AppState.catalog?.series ?? const <Item>[]) {
-          if (c.xtreamSeriesId.isEmpty) continue;
-          if (c.xtreamSeriesId == item.xtreamSeriesId ||
-              seriesKey(c.series.isNotEmpty ? c.series : c.name) == key) {
-            show = c;
-            break;
-          }
-        }
-        if (show != null) {
-          final pwd = await sourcePassword(AppState.source!);
-          eps = await loadXtreamEpisodes(AppState.source!, pwd, show);
-        }
+      if (!_episodesMergedTried) {
+        _episodesMergedTried = true;
+        // Reúne as temporadas cadastradas separadas no painel:
+        // sem isso o próximo episódio parava no fim da Temporada 1.
+        final merged = await loadSeriesEpisodesMerged(item);
+        if (merged.length > eps.length) eps = merged;
       }
       if (eps.length > 1 && mounted && !_closing) {
         final seen = <String>{};
@@ -10013,15 +10212,12 @@ class _DetailPageState extends State<DetailPage> {
           }));
         }
       }
-      if (it.kind == Kind.series &&
-          it.xtreamSeriesId.isNotEmpty &&
-          itemSource != null) {
-        final pwd = await sourcePassword(itemSource);
-        episodes = await loadXtreamEpisodes(itemSource, pwd, it);
-      } else if (it.kind == Kind.series) {
-        // episódios já agrupados/ordenados no catálogo, sem varrer a lista
-        final key = seriesKey(it.series.isNotEmpty ? it.series : it.name);
-        episodes = AppState.catalog?.episodesBySeries[key] ?? const [];
+      if (it.kind == Kind.series) {
+        // Reúne TODAS as temporadas: painel que cadastra cada
+        // temporada como série separada (series_id próprio) só
+        // devolvia a temporada da entrada aberta — faltavam as
+        // outras. Também soma episódios M3U do catálogo.
+        episodes = await loadSeriesEpisodesMerged(it);
       }
       // também limpa duplicatas vindas do Xtream
       if (episodes.isNotEmpty) {
@@ -11020,8 +11216,14 @@ class _DetailPageState extends State<DetailPage> {
 List<Item> dedupeSeries(List<Item> list) {
   final byKey = <String, Item>{};
   for (final i in list) {
+    // Temporada cadastrada como série separada no painel vira um
+    // card só (mesmo título/áudio/ano); sem marcador de temporada,
+    // cada series_id continua seu card (não mistura homônimas).
     final k = i.xtreamSeriesId.isNotEmpty
-        ? 'x${i.xtreamSeriesId}'
+        ? (seasonMarkerOf(i) != null
+            ? 'xt|${seriesKey(i.series.isNotEmpty ? i.series : i.name)}'
+                '|${i.audioLabel}|${_yearAnyRe.firstMatch(i.name)?.group(0) ?? ''}'
+            : 'x${i.xtreamSeriesId}')
         : seriesKey(i.series.isNotEmpty ? i.series : i.name);
     final cur = byKey[k];
     if (cur == null) {
