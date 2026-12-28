@@ -116,7 +116,7 @@ void navClick() {
   if (now.difference(_appStartedAt) < const Duration(milliseconds: 1500)) {
     return;
   }
-  if (now.difference(_lastNavClick) < const Duration(milliseconds: 70)) {
+  if (now.difference(_lastNavClick) < const Duration(milliseconds: 160)) {
     return;
   }
   _lastNavClick = now;
@@ -299,8 +299,7 @@ class TvNav {
   /// pode seguir; repetições dentro de 400ms são rebote e caem.
   static bool tryTransition() {
     final now = DateTime.now();
-    if (now.difference(_lastTransition) <
-        const Duration(milliseconds: 400)) {
+    if (now.difference(_lastTransition) < const Duration(milliseconds: 400)) {
       return false;
     }
     _lastTransition = now;
@@ -322,7 +321,6 @@ class TvNav {
 /// Navigator global: permite encerrar o player e voltar à porta da
 /// conta quando o plano vence/é revogado com vídeo aberto.
 final appNavigatorKey = GlobalKey<NavigatorState>();
-
 
 /// Modo seguro de estabilidade (Fire TV Lite): ligado automaticamente
 /// após fechamentos rápidos repetidos. Reduz Home/rede/imagens sem
@@ -417,7 +415,12 @@ String validCoverUrl(String? raw) {
 bool isBadArtworkUrl(String raw, {required bool backdrop}) {
   final url = validCoverUrl(raw);
   if (url.isEmpty) return true;
-  final u = Uri.decodeComponent(url).toLowerCase();
+  String u;
+  try {
+    u = Uri.decodeComponent(url).toLowerCase();
+  } catch (_) {
+    u = url.toLowerCase();
+  }
   // Só rejeita arte promocional óbvia. Termos como banner/dublado/
   // 1080p aparecem no caminho de capas válidas da lista e estavam
   // deixando filme/série sem capa tendo imagem.
@@ -584,7 +587,10 @@ class Item {
   }
 
   Item withArtwork(
-          {String? logo, String? backdrop, String? plot, String? rating,
+          {String? logo,
+          String? backdrop,
+          String? plot,
+          String? rating,
           String? imdbId}) =>
       Item(
         name: name,
@@ -608,10 +614,22 @@ class Item {
   Item withSourceId(String id) => sourceId == id
       ? this
       : Item(
-          name: name, group: group, url: url, logo: logo, kind: kind,
-          series: series, season: season, episode: episode, plot: plot,
-          rating: rating, epgId: epgId, xtreamSeriesId: xtreamSeriesId,
-          added: added, imdbId: imdbId, backdrop: backdrop, sourceId: id,
+          name: name,
+          group: group,
+          url: url,
+          logo: logo,
+          kind: kind,
+          series: series,
+          season: season,
+          episode: episode,
+          plot: plot,
+          rating: rating,
+          epgId: epgId,
+          xtreamSeriesId: xtreamSeriesId,
+          added: added,
+          imdbId: imdbId,
+          backdrop: backdrop,
+          sourceId: id,
         );
 
   Map<String, dynamic> toJson() => {
@@ -752,8 +770,7 @@ List<Source> loadSources() {
 void saveSources(List<Source> s) =>
     prefs.setString('sources', jsonEncode([for (final e in s) e.toJson()]));
 
-List<Source> enabledSources() =>
-    loadSources().where((e) => e.enabled).toList();
+List<Source> enabledSources() => loadSources().where((e) => e.enabled).toList();
 
 /// Migração do painel p/ listas locais: a última lista remota
 /// salva no aparelho vira lista local gerenciável (mesmo id, p/
@@ -1137,7 +1154,8 @@ class MetadataCache {
     for (final e in _map.entries.toList()) {
       final tried = e.value.tried
           .split(',')
-          .where((t) => t.isNotEmpty && t != 'tmdb' && t != 'tmdb2' && t != 'tmdb3')
+          .where((t) =>
+              t.isNotEmpty && t != 'tmdb' && t != 'tmdb2' && t != 'tmdb3')
           .join(',');
       _map[e.key] =
           _MetaEntry(e.value.ts, e.value.itemKey, tried, e.value.meta);
@@ -1968,16 +1986,15 @@ Future<MetaInfo?> fetchMeta(Item it, {bool forceTmdb = false}) {
         // Só busca de novo se a fonte ainda não foi tentada. Antes,
         // título sem arte TMDB era reconsultado sem parar (todas as
         // fontes), mesmo já tentado: rajada de rede/CPU no Lite.
-        final missingSource =
-            (tmdbKey.isNotEmpty &&
-                    (!cached.tried.contains('tmdb2') ||
-                        (!cached.meta.hasTmdbArtwork &&
-                            !cached.tried.contains('tmdb3')))) ||
-                (omdbKey.isNotEmpty &&
-                    !cached.tried.contains('omdb') &&
-                    cached.meta.awards.isEmpty &&
-                    cached.meta.rottenTomatoes.isEmpty) ||
-                (needs && !cached.tried.contains('publico'));
+        final missingSource = (tmdbKey.isNotEmpty &&
+                (!cached.tried.contains('tmdb2') ||
+                    (!cached.meta.hasTmdbArtwork &&
+                        !cached.tried.contains('tmdb3')))) ||
+            (omdbKey.isNotEmpty &&
+                !cached.tried.contains('omdb') &&
+                cached.meta.awards.isEmpty &&
+                cached.meta.rottenTomatoes.isEmpty) ||
+            (needs && !cached.tried.contains('publico'));
         if (ageDays < ttl && !missingSource) {
           return cached.meta.found ? cached.meta : null;
         }
@@ -2641,7 +2658,11 @@ List<Item> _parseXtreamLive(_XtreamArgs a) {
 /// Resultado do Xtream: itens + tipos cuja busca falhou (HTTP != 200,
 /// timeout ou erro). Quem chama preserva os tipos que falharam a partir
 /// do catálogo/cache anterior — série nunca some por falha parcial.
-typedef XtreamResult = ({Catalog catalog, Set<Kind> failed});
+typedef XtreamResult = ({
+  Catalog catalog,
+  Set<Kind> failed,
+  bool categoriesFailed
+});
 
 typedef _XtreamAllArgs = ({
   List<List<int>?> bodies,
@@ -2666,8 +2687,13 @@ XtreamResult _parseXtreamAll(_XtreamAllArgs a) {
       continue;
     }
     try {
-      final args =
-          (bytes: body, cats: a.cats[i], base: a.base, user: a.user, pwd: a.pwd);
+      final args = (
+        bytes: body,
+        cats: a.cats[i],
+        base: a.base,
+        user: a.user,
+        pwd: a.pwd
+      );
       parts.add(i == 0
           ? _parseXtreamVod(args)
           : (i == 1 ? _parseXtreamSeries(args) : _parseXtreamLive(args)));
@@ -2679,22 +2705,29 @@ XtreamResult _parseXtreamAll(_XtreamAllArgs a) {
   return (
     catalog: buildCatalog([...parts[0], ...parts[1], ...parts[2]]),
     failed: failed,
+    categoriesFailed: false,
   );
 }
 
 Future<XtreamResult> loadXtream(Source s, String pwd) async {
   final base = xtreamBase(s);
+  var categoriesFailed = false;
   Future<Map<String, String>> cats(String action) async {
-    try {
-      final data = await xtreamApi(
-          s, pwd, action, const {}, const Duration(seconds: 20));
-      return {
-        for (final c in data as List)
-          '${c['category_id']}': '${c['category_name'] ?? 'Sem categoria'}',
-      };
-    } catch (_) {
-      return {};
+    // Categoria que falha 1x tenta de novo: sem isso os itens caíam
+    // nos grupos genéricos e o catálogo era dado como completo.
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final data = await xtreamApi(
+            s, pwd, action, const {}, const Duration(seconds: 20));
+        return {
+          for (final c in data as List)
+            '${c['category_id']}': '${c['category_name'] ?? 'Sem categoria'}',
+        };
+      } catch (_) {
+        if (attempt == 1) categoriesFailed = true;
+      }
     }
+    return {};
   }
 
   Future<List<int>?> raw(String action) async {
@@ -2728,7 +2761,11 @@ Future<XtreamResult> loadXtream(Source s, String pwd) async {
     throw 'o servidor não respondeu ou a lista veio vazia. '
         'Confira servidor, usuário e senha e tente de novo.';
   }
-  return result;
+  return (
+    catalog: result.catalog,
+    failed: result.failed,
+    categoriesFailed: categoriesFailed,
+  );
 }
 
 Future<List<Item>> loadXtreamEpisodes(Source s, String pwd, Item show) async {
@@ -3196,9 +3233,22 @@ Catalog buildCatalog(List<Item> items) {
   // Prioridade: categorias conhecidas primeiro, depois filmes,
   // séries e ao vivo, maiores primeiro dentro de cada tipo.
   const priorityWords = [
-    'melhores', 'classicos', 'netflix', 'hbo', 'prime video',
-    'amazon', 'disney', 'apple', 'paramount', 'star', 'globoplay',
-    'lancamentos', 'novidades', 'fantasia', 'familia', 'aventura',
+    'melhores',
+    'classicos',
+    'netflix',
+    'hbo',
+    'prime video',
+    'amazon',
+    'disney',
+    'apple',
+    'paramount',
+    'star',
+    'globoplay',
+    'lancamentos',
+    'novidades',
+    'fantasia',
+    'familia',
+    'aventura',
   ];
   int catPriority(String norm) {
     for (var i = 0; i < priorityWords.length; i++) {
@@ -3342,7 +3392,6 @@ String encodeCache(List<Item> items) {
   ]);
 }
 
-
 // ---------------- cache COMPLETO persistido ----------------
 // A lista inteira (não só o cache enxuto de abertura) fica salva
 // compactada num arquivo do próprio app: reabrir mostra o
@@ -3442,14 +3491,15 @@ Future<String> catalogFingerprint(List<Item> items) async {
     mix(it.key);
     mix(it.name);
     mix(it.group);
+    mix(it.logo);
+    mix(it.backdrop);
     if (i % 4000 == 3999) await Future<void>.delayed(Duration.zero);
   }
   return '$live/$movies/$series/$maxAdded/'
       '${h.toRadixString(16).padLeft(8, '0')}';
 }
 
-String _cacheField(String v) =>
-    v.replaceAll(RegExp(r'[\x1f\n\r]'), ' ').trim();
+String _cacheField(String v) => v.replaceAll(RegExp(r'[\x1f\n\r]'), ' ').trim();
 
 Future<void>? _fullCacheSaving;
 
@@ -3589,9 +3639,10 @@ Future<(Catalog, String)> _decodeFullCacheFile(
   await for (final line in lines) {
     if (!headerOk) {
       if (!line.startsWith('#CINEMAX1\t')) throw 'cache inválido';
-      final meta = (jsonDecode(line.substring(10)) as Map)
-          .cast<String, dynamic>();
-      if (meta['source'] != a.sourceId) { // owner legado do painel aceito
+      final meta =
+          (jsonDecode(line.substring(10)) as Map).cast<String, dynamic>();
+      if (meta['source'] != a.sourceId) {
+        // owner legado do painel aceito
         throw 'cache de outra lista/conta';
       }
       expectedTotal = (meta['total'] as num?)?.toInt() ?? -1;
@@ -3721,7 +3772,8 @@ void scheduleProviderCheck({Duration? delay}) {
     final elapsed = DateTime.now().millisecondsSinceEpoch - last;
     final remaining = _providerCheckInterval.inMilliseconds - elapsed;
     wait = Duration(
-        milliseconds: remaining.clamp(60000, _providerCheckInterval.inMilliseconds));
+        milliseconds:
+            remaining.clamp(60000, _providerCheckInterval.inMilliseconds));
   }
   _providerCheckTimer = Timer(wait, () async {
     if (playerPlaying.value || topRouteIsPlayer.value) {
@@ -3754,9 +3806,8 @@ Future<bool> _m3uUnchanged(Source s) async {
     final etag = '${saved['etag'] ?? ''}';
     final modified = '${saved['modified'] ?? ''}';
     if (etag.isEmpty && modified.isEmpty) return false;
-    final res = await http
-        .head(Uri.parse(s.url))
-        .timeout(const Duration(seconds: 20));
+    final res =
+        await http.head(Uri.parse(s.url)).timeout(const Duration(seconds: 20));
     if (res.statusCode != 200) return false;
     final etagNow = res.headers['etag'] ?? '';
     final modifiedNow = res.headers['last-modified'] ?? '';
@@ -4097,9 +4148,10 @@ class AppState {
 
     if (it.kind == Kind.live) {
       add(it.backdrop, tmdbOnly: false);
-      if (_backdropHintRe.hasMatch(it.logo)) {
-        add(it.logo, tmdbOnly: false);
-      }
+      // Logo normal do canal é a arte dele: entra como candidata
+      // (contain no probe, sem esticar). Antes só logo com nome de
+      // backdrop entrava e o card ficava no ícone genérico.
+      add(it.logo, tmdbOnly: false);
       return out;
     }
     final meta = MetadataCache.forItem(it);
@@ -4421,9 +4473,8 @@ Future<void> loadSourceItems(
       return _loadInFlight!;
     }
   }
-  final future =
-      _loadSourceItems(s,
-          force: force, refresh: refresh, background: background, onStage: onStage);
+  final future = _loadSourceItems(s,
+      force: force, refresh: refresh, background: background, onStage: onStage);
   _loadInFlight = future;
   _loadInFlightId = s.id;
   try {
@@ -4556,7 +4607,7 @@ Future<void> _loadSourceItems(
       return;
     }
 
-    Future<({Catalog catalog, Set<Kind> failed})> fetchOnce() async {
+    Future<XtreamResult> fetchOnce() async {
       if (s.type == 'xtream') {
         final pwd = await sourcePassword(s);
         stage('Baixando sua lista…');
@@ -4565,8 +4616,8 @@ Future<void> _loadSourceItems(
       // M3U em fluxo p/ arquivo temporário: qualquer tamanho entra,
       // sem segurar tudo na memória e sem recusa por tamanho.
       final client = http.Client();
-      final tmp =
-          File('${Directory.systemTemp.path}/fsociedade_lista_${s.id}.m3u');
+      final tmp = File(
+          '${Directory.systemTemp.path}/fsociedade_lista_${s.id}_${newId()}.m3u');
       try {
         final req = http.Request('GET', Uri.parse(s.url));
         final res = await client.send(req).timeout(const Duration(seconds: 45));
@@ -4611,7 +4662,11 @@ Future<void> _loadSourceItems(
         stage('Organizando filmes, séries e canais…');
         final catalog = await compute(parseM3uFileCatalog, tmp.path)
             .timeout(const Duration(seconds: 180));
-        return (catalog: catalog, failed: const <Kind>{});
+        return (
+          catalog: catalog,
+          failed: const <Kind>{},
+          categoriesFailed: false
+        );
       } finally {
         client.close();
         unawaited(tmp.delete().catchError((_) => tmp));
@@ -4621,7 +4676,7 @@ Future<void> _loadSourceItems(
     // Tentativas com backoff só quando a falha é rápida (rede caiu):
     // falha lenta já consumiu o prazo, repetir só travaria a tela.
     // Com catálogo válido na tela, uma tentativa basta.
-    ({Catalog catalog, Set<Kind> failed})? result;
+    XtreamResult? result;
     Object? lastError;
     final maxAttempts = showingStale ? 1 : 3;
     for (var attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -4666,6 +4721,10 @@ Future<void> _loadSourceItems(
     final newCounts = <Kind, int>{};
     for (final i in items) {
       newCounts[i.kind] = (newCounts[i.kind] ?? 0) + 1;
+    }
+    if (result.categoriesFailed) {
+      warnings.add('as categorias não vieram do servidor; '
+          'vou conferir de novo em seguida');
     }
     final preserve = <Kind>{
       ...result.failed,
@@ -4807,7 +4866,6 @@ Future<void> _loadSourceItems(
   }
 }
 
-
 /// Carrega TODAS as listas ativas e une o conteúdo num catálogo
 /// só (distribuição de conteúdo entre listas). Cada lista usa o
 /// seu cache completo/conferência próprios; erro numa lista não
@@ -4826,8 +4884,7 @@ Future<void> loadAllEnabledSources({
   // o conteúdo dela NÃO entra no catálogo enquanto desativada
   final loadTargets = [
     ...sources,
-    if (onlySourceId != null &&
-        !sources.any((e) => e.id == onlySourceId))
+    if (onlySourceId != null && !sources.any((e) => e.id == onlySourceId))
       ...loadSources().where((e) => e.id == onlySourceId),
   ];
   if (loadTargets.isEmpty) {
@@ -4874,9 +4931,9 @@ Future<void> loadAllEnabledSources({
   final activeIds = sources.map((e) => e.id).toSet();
   AppState.sourceItems.removeWhere((k, _) => !activeIds.contains(k));
   AppState.sourceComplete.removeWhere((k, _) => !activeIds.contains(k));
-  final complete = sources.every(
-      (e) => (AppState.sourceComplete[e.id] ?? false) &&
-          (AppState.sourceItems[e.id]?.isNotEmpty ?? false));
+  final complete = sources.every((e) =>
+      (AppState.sourceComplete[e.id] ?? false) &&
+      (AppState.sourceItems[e.id]?.isNotEmpty ?? false));
   AppState.source = sources.first;
   if (sources.length == 1) {
     final only = sources.first;
@@ -4910,8 +4967,7 @@ Future<void> loadAllEnabledSources({
         rating: winner.rating.isEmpty && donor.rating.isNotEmpty
             ? donor.rating
             : null,
-        imdbId: winner.catalogImdbId.isEmpty &&
-                donor.catalogImdbId.isNotEmpty
+        imdbId: winner.catalogImdbId.isEmpty && donor.catalogImdbId.isNotEmpty
             ? donor.catalogImdbId
             : null,
       );
@@ -4941,6 +4997,7 @@ Future<void> loadAllEnabledSources({
 // lista inteira substituir o cache enxuto. Uma tentativa só e
 // silenciosa deixava Filmes/Séries/Pesquisa presos no cache.
 Timer? _completeTimer;
+DateTime? _completeDueAt;
 int _completeAttempt = 0;
 Future<bool>? _completeFuture;
 
@@ -4969,8 +5026,18 @@ Future<bool> _runCatalogComplete({bool force = false}) {
 void ensureCatalogComplete({Duration delay = Duration.zero}) {
   if (enabledSources().isEmpty) return;
   if (AppState.catalogComplete || _completeFuture != null) return;
-  if (_completeTimer?.isActive ?? false) return;
+  final due = DateTime.now().add(delay);
+  // Pedido mais urgente (abrir Filmes/Busca) antecipa o timer que
+  // já estava armado p/ depois, em vez de ser ignorado.
+  if ((_completeTimer?.isActive ?? false) &&
+      _completeDueAt != null &&
+      !_completeDueAt!.isAfter(due)) {
+    return;
+  }
+  _completeTimer?.cancel();
+  _completeDueAt = due;
   _completeTimer = Timer(delay, () async {
+    _completeDueAt = null;
     if (AppState.catalogComplete || _completeFuture != null) return;
     if (playerPlaying.value || topRouteIsPlayer.value) {
       ensureCatalogComplete(delay: const Duration(seconds: 10));
@@ -5042,8 +5109,8 @@ Future<void> refreshListExpiry(Source s) async {
         : null;
     AppState.listExpiryChecked = true;
     if (AppState.listExpiresAt != null) {
-      prefs.setString('list_exp_${s.id}',
-          AppState.listExpiresAt!.toIso8601String());
+      prefs.setString(
+          'list_exp_${s.id}', AppState.listExpiresAt!.toIso8601String());
     } else {
       prefs.remove('list_exp_${s.id}');
     }
@@ -5492,132 +5559,132 @@ class _AskPageState extends State<AskPage> {
         body: Center(
           child: SingleChildScrollView(
             child: SizedBox(
-            width: min(640.0, MediaQuery.of(context).size.width - 32),
-            child: editing >= 0
-                ? Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          widget.labels[editing],
-                          style: const TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w600,
+              width: min(640.0, MediaQuery.of(context).size.width - 32),
+              child: editing >= 0
+                  ? Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            widget.labels[editing],
+                            style: const TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 12),
-                        TextField(
-                          controller: editController,
-                          focusNode: editFocus,
-                          autofocus: true,
-                          obscureText: editing < widget.obscure.length &&
-                              widget.obscure[editing],
-                          textInputAction: TextInputAction.done,
-                          onSubmitted: (_) => _saveEdit(),
-                          style: const TextStyle(fontSize: 20),
-                          decoration: InputDecoration(
-                            filled: true,
-                            fillColor: panel,
-                            border: OutlineInputBorder(
-                              borderSide: BorderSide(
-                                color: fg,
-                                width: 2,
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: editController,
+                            focusNode: editFocus,
+                            autofocus: true,
+                            obscureText: editing < widget.obscure.length &&
+                                widget.obscure[editing],
+                            textInputAction: TextInputAction.done,
+                            onSubmitted: (_) => _saveEdit(),
+                            style: const TextStyle(fontSize: 20),
+                            decoration: InputDecoration(
+                              filled: true,
+                              fillColor: panel,
+                              border: OutlineInputBorder(
+                                borderSide: BorderSide(
+                                  color: fg,
+                                  width: 2,
+                                ),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderSide: BorderSide(color: accent, width: 3),
                               ),
                             ),
-                            focusedBorder: OutlineInputBorder(
-                              borderSide: BorderSide(color: accent, width: 3),
-                            ),
                           ),
-                        ),
-                        const SizedBox(height: 16),
+                          const SizedBox(height: 16),
+                          Text(
+                            'Digite com o teclado da TV. OK/Enter confirma o campo. Voltar cancela.',
+                            style: TextStyle(color: muted),
+                          ),
+                          const SizedBox(height: 16),
+                          Row(
+                            children: [
+                              FilledButton.icon(
+                                onPressed: _saveEdit,
+                                icon: const Icon(Icons.check),
+                                label: const Text('Salvar campo'),
+                              ),
+                              const SizedBox(width: 12),
+                              OutlinedButton(
+                                onPressed: () => setState(() => editing = -1),
+                                child: const Text('Cancelar'),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    )
+                  : ListView(
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.all(24),
+                      children: [
                         Text(
-                          'Digite com o teclado da TV. OK/Enter confirma o campo. Voltar cancela.',
+                          'Use as setas do controle para navegar e OK para editar cada campo.',
                           style: TextStyle(color: muted),
                         ),
                         const SizedBox(height: 16),
+                        for (var i = 0; i < widget.labels.length; i++)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: FocusBox(
+                              autofocus: i == 0,
+                              onTap: () => _startEdit(i),
+                              child: Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(16),
+                                decoration: BoxDecoration(
+                                  color: panel,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      widget.labels[i],
+                                      style: TextStyle(
+                                        color: muted,
+                                        fontSize: 14,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      _shown(i),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 19,
+                                        color: values[i].isEmpty ? muted : fg,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        const SizedBox(height: 8),
                         Row(
                           children: [
                             FilledButton.icon(
-                              onPressed: _saveEdit,
+                              onPressed: () => Navigator.pop(context, values),
                               icon: const Icon(Icons.check),
-                              label: const Text('Salvar campo'),
+                              label: const Text('Confirmar'),
                             ),
                             const SizedBox(width: 12),
                             OutlinedButton(
-                              onPressed: () => setState(() => editing = -1),
+                              onPressed: () => Navigator.pop(context),
                               child: const Text('Cancelar'),
                             ),
                           ],
                         ),
                       ],
                     ),
-                  )
-                : ListView(
-                    shrinkWrap: true,
-                    padding: const EdgeInsets.all(24),
-                    children: [
-                      Text(
-                        'Use as setas do controle para navegar e OK para editar cada campo.',
-                        style: TextStyle(color: muted),
-                      ),
-                      const SizedBox(height: 16),
-                      for (var i = 0; i < widget.labels.length; i++)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 12),
-                          child: FocusBox(
-                            autofocus: i == 0,
-                            onTap: () => _startEdit(i),
-                            child: Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.all(16),
-                              decoration: BoxDecoration(
-                                color: panel,
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    widget.labels[i],
-                                    style: TextStyle(
-                                      color: muted,
-                                      fontSize: 14,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    _shown(i),
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 19,
-                                      color: values[i].isEmpty ? muted : fg,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          FilledButton.icon(
-                            onPressed: () => Navigator.pop(context, values),
-                            icon: const Icon(Icons.check),
-                            label: const Text('Confirmar'),
-                          ),
-                          const SizedBox(width: 12),
-                          OutlinedButton(
-                            onPressed: () => Navigator.pop(context),
-                            child: const Text('Cancelar'),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
             ),
           ),
         ),
@@ -5722,6 +5789,32 @@ class _ArtworkImageState extends State<ArtworkImage> {
   String _probed = '';
   bool _contain = false;
   bool _broken = false; // última candidata era placeholder quebrado
+  Timer? _loadTimer;
+  ImageStream? _probeStream;
+  ImageStreamListener? _probeListener;
+
+  void _armLoadTimeout() {
+    _loadTimer?.cancel();
+    // Servidor de imagem pendurado não segura o card/destaque:
+    // sem frame em 6s, cai p/ próxima candidata (ou fallback).
+    _loadTimer = Timer(const Duration(seconds: 6), () {
+      if (!mounted || _broken) return;
+      if (_idx < widget.candidates.length - 1) {
+        _next();
+      } else {
+        setState(() => _broken = true);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _loadTimer?.cancel();
+    if (_probeListener != null) {
+      _probeStream?.removeListener(_probeListener!);
+    }
+    super.dispose();
+  }
 
   bool _ratioOk(double ratio) => widget.backdrop ? ratio >= 1.2 : ratio <= 1.35;
 
@@ -5736,6 +5829,7 @@ class _ArtworkImageState extends State<ArtworkImage> {
       );
 
   void _next() {
+    _loadTimer?.cancel();
     // Erro de imagem não derruba o app: tenta a próxima candidata
     // (TMDB -> lista) e só enfileira enriquecimento com cooldown.
     if (_idx >= widget.candidates.length - 1) {
@@ -5765,6 +5859,13 @@ class _ArtworkImageState extends State<ArtworkImage> {
       _idx = 0;
       _contain = false;
       _broken = false;
+      _probed = '';
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _probe();
+          _armLoadTimeout();
+        }
+      });
     }
     if (_broken || _idx >= widget.candidates.length) {
       return widget.fallback;
@@ -5778,7 +5879,7 @@ class _ArtworkImageState extends State<ArtworkImage> {
         fit: StackFit.expand,
         children: [
           ImageFiltered(
-            imageFilter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+            imageFilter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
             child: Image(
               image: _provider(url),
               fit: BoxFit.cover,
@@ -5814,8 +5915,10 @@ class _ArtworkImageState extends State<ArtworkImage> {
       gaplessPlayback: false,
       // Enquanto carrega, fundo limpo (não placeholder com título
       // piscando quando a capa existe).
-      frameBuilder: (_, child, frame, __) =>
-          frame == null ? ColoredBox(color: panel) : child,
+      frameBuilder: (_, child, frame, __) {
+        if (frame != null) _loadTimer?.cancel();
+        return frame == null ? ColoredBox(color: panel) : child;
+      },
       loadingBuilder: (_, child, progress) =>
           progress == null ? child : ColoredBox(color: panel),
       errorBuilder: (_, __, ___) {
@@ -5838,9 +5941,11 @@ class _ArtworkImageState extends State<ArtworkImage> {
     _probed = url;
     final stream =
         _provider(url).resolve(createLocalImageConfiguration(context));
+    _probeStream = stream;
     late ImageStreamListener listener;
     listener = ImageStreamListener(
       (info, _) {
+        _loadTimer?.cancel();
         stream.removeListener(listener);
         final w = info.image.width.toDouble();
         final h = info.image.height.toDouble();
@@ -5848,9 +5953,8 @@ class _ArtworkImageState extends State<ArtworkImage> {
         // imagem válida, mas minúscula: trata como capa quebrada e
         // cai p/ próxima candidata/TMDB. Logo de canal ao vivo
         // pode ser pequeno de verdade: fica fora desta regra.
-        final tinyPlaceholder = widget.backdrop
-            ? (w < 200 && h < 160)
-            : (w < 170 && h < 190);
+        final tinyPlaceholder =
+            widget.backdrop ? (w < 200 && h < 160) : (w < 170 && h < 190);
         if (widget.item.kind != Kind.live && tinyPlaceholder && mounted) {
           if (_idx < widget.candidates.length - 1) {
             _next();
@@ -5873,7 +5977,9 @@ class _ArtworkImageState extends State<ArtworkImage> {
       },
       onError: (_, __) => stream.removeListener(listener),
     );
+    _probeListener = listener;
     stream.addListener(listener);
+    _armLoadTimeout();
   }
 }
 
@@ -5907,15 +6013,6 @@ class _VisibleFocusState extends State<VisibleFocus> {
             color: focused ? Colors.white : Colors.transparent,
             width: 5,
           ),
-          boxShadow: focused
-              ? const [
-                  BoxShadow(
-                    color: Color(0xCC000000),
-                    blurRadius: 14,
-                    spreadRadius: 3,
-                  ),
-                ]
-              : null,
         ),
         child: widget.child,
       ),
@@ -6001,7 +6098,7 @@ class _FocusBoxState extends State<FocusBox> {
               context,
               alignment: widget.ensureAlignment,
               duration:
-                  rapid ? Duration.zero : const Duration(milliseconds: 160),
+                  rapid ? Duration.zero : const Duration(milliseconds: 90),
               curve: Curves.easeOutCubic,
             );
           });
@@ -6010,30 +6107,21 @@ class _FocusBoxState extends State<FocusBox> {
       // transição leve ao passar o foco: só transform + borda,
       // 130ms, sem redesenhar a fileira (Lite). A escala de 1.03
       // cabe no respiro de 6/8 do card: não corta os vizinhos.
-      child: AnimatedScale(
+      // Escala instantânea, sem sombra com blur: foco leve no Lite,
+      // um toque = um card, sem frame de animação atrasando a seta.
+      child: Transform.scale(
         scale: on && widget.scaleOnFocus ? 1.03 : 1.0,
-        duration: const Duration(milliseconds: 120),
-        curve: Curves.easeOutCubic,
-        child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              width: 5,
-              color: on ? Colors.white : Colors.transparent,
+        child: RepaintBoundary(
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                width: 5,
+                color: on ? Colors.white : Colors.transparent,
+              ),
             ),
-            // sombra só no focado: contorno branco legível também
-            // sobre fundo claro, sem pesar nos demais cards.
-            boxShadow: on
-                ? const [
-                    BoxShadow(
-                      color: Color(0xCC000000),
-                      blurRadius: 14,
-                      spreadRadius: 3,
-                    ),
-                  ]
-                : null,
+            child: widget.child,
           ),
-          child: widget.child,
         ),
       ),
     );
@@ -6090,44 +6178,105 @@ class Poster extends StatelessWidget {
         item.group,
       if (audio != 'Áudio não informado') audio,
     ].join('  •  ');
-    Widget fallback() => ColoredBox(
-          key: ValueKey('sem-capa-${item.key}'),
-          color: panel,
-          child: Center(
-            child: Padding(
-              padding: const EdgeInsets.all(10),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    item.kind == Kind.live
-                        ? Icons.live_tv
-                        : Icons.movie_outlined,
-                    color: muted,
-                    size: 34,
-                  ),
-                  // Horizontal já mostra o título na faixa de baixo:
-                  // repetir aqui duplicava/sobrepunha o nome no card
-                  // sem capa. Vertical sem capa mantém o título.
-                  if (!horizontal) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      displayName,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: fg,
-                        fontWeight: FontWeight.w500,
-                        fontSize: 14,
+    Widget fallback() {
+      // Sem capa/logo: identidade limpa do título/canal (iniciais +
+      // selo de qualidade quando o nome traz), nunca ícone solto.
+      final clean = displayName.replaceAll(RegExp(r'[^A-Za-zÀ-ÿ0-9 ]'), ' ');
+      final words =
+          clean.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+      final initials = words.take(2).map((w) => w[0].toUpperCase()).join();
+      final upper = item.name.toUpperCase();
+      final badge = upper.contains('4K') || upper.contains('UHD')
+          ? '4K'
+          : upper.contains('H265') || upper.contains('HEVC')
+              ? 'H265'
+              : upper.contains('FHD') || upper.contains('1080')
+                  ? 'FHD'
+                  : upper.contains('HD') || upper.contains('720')
+                      ? 'HD'
+                      : item.kind == Kind.live
+                          ? 'AO VIVO'
+                          : '';
+      return Container(
+        key: ValueKey('sem-capa-${item.key}'),
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFF1B2436), Color(0xFF10141F)],
+          ),
+        ),
+        child: Stack(
+          children: [
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.all(10),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: horizontal ? 54 : 46,
+                      height: horizontal ? 54 : 46,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.35)),
+                      ),
+                      child: Text(
+                        initials.isEmpty ? 'TV' : initials,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 19,
+                          fontWeight: FontWeight.w800,
+                        ),
                       ),
                     ),
+                    if (!horizontal) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        displayName,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: fg,
+                          fontWeight: FontWeight.w500,
+                          fontSize: 14,
+                        ),
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
-          ),
-        );
+            if (badge.isNotEmpty)
+              Positioned(
+                top: 6,
+                left: 6,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.black87,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    badge,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
     return LayoutBuilder(
       builder: (context, constraints) {
         // Grade: preenche a célula (sem encolher/comprimir conforme a
@@ -6168,8 +6317,8 @@ class Poster extends StatelessWidget {
                         fallback: fallback(),
                         // decode perto do slot real (não original):
                         // pôster ~176x264, horizontal ~288x162.
-                        cacheWidth: (w * 1.15).round(),
-                        cacheHeight: (horizontal ? w * 0.65 : w * 1.73).round(),
+                        cacheWidth: (w * 0.85).round(),
+                        cacheHeight: (horizontal ? w * 0.52 : w * 1.28).round(),
                       ),
                       // referência: pôster vertical limpo, sem texto
                       // embaixo/sobre a capa. O card horizontal largo
@@ -6373,6 +6522,7 @@ class _PlayerPageState extends State<PlayerPage> {
   // (select/enter = ActivateIntent, setas = DirectionalFocusIntent)
   // ativava/movia a tela de baixo ao mesmo tempo.
   final _keyFocusNode = FocusNode(debugLabel: 'CinemaxPlayerKeys');
+  Future<void>? _mpvReady;
   late Item item = widget.item;
   // Canais do player ao vivo: lista recebida ou, se quem abriu não
   // passou (Home/busca/detalhes), todos os canais do catálogo.
@@ -6492,6 +6642,8 @@ class _PlayerPageState extends State<PlayerPage> {
   int _subFontIdx = (prefs.getInt('sub_font') ?? 0).clamp(0, 4);
   int _subStyleIdx = (prefs.getInt('sub_style') ?? 1).clamp(0, 3);
   int _subBgIdx = (prefs.getInt('sub_bg') ?? 2).clamp(0, 3);
+  // ajuste fino de altura: -10..+10 passos (positivo = mais p/ cima)
+  int _subOffset = (prefs.getInt('sub_offset') ?? 0).clamp(-10, 10);
   int _menuTab = -1; // aba do menu aberta (prévia da legenda)
   static const _subSizes = [24.0, 32.0, 40.0, 50.0, 58.0];
   static const _subSizeNames = [
@@ -6572,7 +6724,9 @@ class _PlayerPageState extends State<PlayerPage> {
   int get _effSubBg =>
       _menuTitle != null && _menuTab == 7 ? _menuSel : _subBgIdx;
   bool get _subMenuOpen =>
-      _menuTitle != null && const {1, 3, 4, 5, 6, 7, 8}.contains(_menuTab);
+      _menuTitle != null && const {1, 3, 4, 5, 6, 7, 8, 9}.contains(_menuTab);
+  int get _effSubOffset =>
+      _menuTitle != null && _menuTab == 9 ? _menuSel - 10 : _subOffset;
 
   TextStyle _subtitleStyle() {
     final style = _effSubStyle;
@@ -6622,9 +6776,11 @@ class _PlayerPageState extends State<PlayerPage> {
           duration: const Duration(milliseconds: 200),
           padding: EdgeInsets.fromLTRB(
             24,
-            vertical == 2 ? (controls ? 92 : 24) : 24,
+            ((vertical == 2 ? (controls ? 92 : 24) : 24) - _effSubOffset * 8.0)
+                .clamp(0.0, 400.0),
             24,
-            vertical == 0 ? (controls ? 196 : 18) : 24,
+            ((vertical == 0 ? (controls ? 196 : 18) : 24) + _effSubOffset * 8.0)
+                .clamp(0.0, 400.0),
           ),
           child: AnimatedAlign(
             duration: const Duration(milliseconds: 200),
@@ -6658,6 +6814,7 @@ class _PlayerPageState extends State<PlayerPage> {
       ),
     );
   }
+
   double _volume = (prefs.getDouble('player_volume') ?? 100).clamp(0, 100);
   DateTime? _backArmedAt;
   Timer? _backArmTimer;
@@ -6827,7 +6984,7 @@ class _PlayerPageState extends State<PlayerPage> {
       statusBarIconBrightness: Brightness.light,
       systemNavigationBarIconBrightness: Brightness.light,
     ));
-    _configureMpv();
+    _mpvReady = _configureMpv();
     // Autoridade única das teclas, em duas camadas complementares:
     // 1) HardwareKeyboard executa a ação do player;
     // 2) early handler do FocusManager consome a MESMA tecla antes
@@ -7302,6 +7459,14 @@ class _PlayerPageState extends State<PlayerPage> {
     // abertura travada (rede/mídia): recupera uma vez por abertura —
     // desce a qualidade se houver faixa menor, senão cai p/ o erro
     // com "Tentar de novo" (sem girar para sempre)
+    // Decoder/buffer/OpenSL/OpenGL das Configurações aplicados
+    // ANTES de abrir o stream (antes corriam em paralelo e o mpv
+    // podia ignorar no primeiro vídeo). Teto curto: configuração
+    // travada nunca segura a abertura.
+    try {
+      await _mpvReady?.timeout(const Duration(seconds: 3));
+    } catch (_) {}
+    if (!mounted || _closing || token != _openToken) return;
     _openWatchdog?.cancel();
     _openWatchdog = Timer(const Duration(seconds: 30), () {
       if (!mounted || _closing || token != _openToken) return;
@@ -7875,8 +8040,8 @@ class _PlayerPageState extends State<PlayerPage> {
           // escolha dele vale p/ esta reprodução (não é desligada
           // pelas confirmações de abertura nem por reconexão)
           _subUserPicked = true;
-          await player.setSubtitleTrack(
-              i == 0 ? SubtitleTrack.no() : tracks[i - 1]);
+          await player
+              .setSubtitleTrack(i == 0 ? SubtitleTrack.no() : tracks[i - 1]);
         },
         'Sem legenda neste vídeo.',
         alt: () => _audioSubtitleMenu(tab: 5),
@@ -7918,7 +8083,7 @@ class _PlayerPageState extends State<PlayerPage> {
       // Posição da legenda (salva): baixo/meio/cima, centro/lados.
       // A prévia atrás do menu acompanha a opção destacada.
       _openMenu(
-        'Posição da legenda  (→ Fonte)',
+        'Posição da legenda  (→ Altura fina)',
         [
           for (var i = 0; i < _subPosNames.length; i++)
             '${_subPosNames[i]}${i == _subPosIdx ? '  ✓' : ''}',
@@ -7928,8 +8093,26 @@ class _PlayerPageState extends State<PlayerPage> {
           prefs.setInt('sub_pos', i);
         },
         'Sem opção de posição.',
-        alt: () => _audioSubtitleMenu(tab: 6),
+        alt: () => _audioSubtitleMenu(tab: 9),
         initialSel: _subPosIdx,
+      );
+    } else if (tab == 9) {
+      // Altura fina da legenda: sobe/desce de pouquinho até ficar
+      // onde ele quer, com prévia ao vivo e salvo p/ próximos.
+      _openMenu(
+        'Altura da legenda  (→ Fonte)',
+        [
+          for (var i = -10; i <= 10; i++)
+            '${i == 0 ? 'Altura padrão' : i > 0 ? '$i passo${i == 1 ? '' : 's'} p/ cima' : '${-i} passo${i == -1 ? '' : 's'} p/ baixo'}${i == _subOffset ? '  ✓' : ''}',
+        ],
+        (i) async {
+          setState(() => _subOffset = i - 10);
+          prefs.setInt('sub_offset', i - 10);
+        },
+        'Sem opção de altura.',
+        alt: () => _audioSubtitleMenu(tab: 6),
+        initialSel: _subOffset + 10,
+        hint: '↑ ↓ sobe/desce a legenda • OK confirmar • Voltar fechar',
       );
     } else if (tab == 6) {
       // Fonte da legenda (salva): famílias do próprio aparelho,
@@ -9323,9 +9506,8 @@ class _PlayerPageState extends State<PlayerPage> {
                                           Icon(
                                             Icons.replay,
                                             size: 18,
-                                            color: _sel == -4
-                                                ? ink
-                                                : Colors.white,
+                                            color:
+                                                _sel == -4 ? ink : Colors.white,
                                           ),
                                           const SizedBox(width: 6),
                                           Text(
@@ -9350,39 +9532,40 @@ class _PlayerPageState extends State<PlayerPage> {
                             ExcludeFocus(
                               child: Tooltip(
                                 message: 'Qualidade',
-                            child: InkWell(
-                              onTap: () {
-                                setState(() => _sel = -3);
-                                _audioSubtitleMenu(tab: 2);
-                              },
-                              borderRadius: BorderRadius.circular(999),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 8,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: _sel == -3 ? accent : Colors.black54,
+                                child: InkWell(
+                                  onTap: () {
+                                    setState(() => _sel = -3);
+                                    _audioSubtitleMenu(tab: 2);
+                                  },
                                   borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(
-                                    color: _sel == -3
-                                        ? Colors.white
-                                        : Colors.white38,
-                                    width: _sel == -3 ? 3 : 1,
-                                  ),
-                                ),
-                                  child: Text(
-                                    _qualityHud,
-                                    maxLines: 1,
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w600,
-                                      color: _sel == -3 ? ink : Colors.white,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 8,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color:
+                                          _sel == -3 ? accent : Colors.black54,
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: _sel == -3
+                                            ? Colors.white
+                                            : Colors.white38,
+                                        width: _sel == -3 ? 3 : 1,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      _qualityHud,
+                                      maxLines: 1,
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w600,
+                                        color: _sel == -3 ? ink : Colors.white,
+                                      ),
                                     ),
                                   ),
                                 ),
                               ),
-                            ),
                             ),
                           ],
                         ),
@@ -9584,8 +9767,8 @@ class _DetailPageState extends State<DetailPage> {
       } else if (_scroll.hasClients) {
         // Última linha (ex.: Extras sem itens focáveis): baixo
         // continua rolando a tela até o fim.
-        final target = (_scroll.offset + 320)
-            .clamp(0.0, _scroll.position.maxScrollExtent);
+        final target =
+            (_scroll.offset + 320).clamp(0.0, _scroll.position.maxScrollExtent);
         if (target != _scroll.offset) _scroll.jumpTo(target);
       }
     }
@@ -10293,413 +10476,418 @@ class _DetailPageState extends State<DetailPage> {
       canRequestFocus: false,
       onKeyEvent: _handleKey,
       child: UnderPlayerIsolation(
-      child: ExcludeFocus(
-        excluding: _playerOpen,
-        child: IgnorePointer(
-          ignoring: _playerOpen,
-          child: Scaffold(
-            backgroundColor: opaqueBg,
-            body: CustomScrollView(
-              controller: _scroll,
-              physics: const ClampingScrollPhysics(),
-              cacheExtent: 320,
-              slivers: [
-                // ---- cabeçalho: backdrop grande + título à esquerda ----
-                SliverToBoxAdapter(
-                  child: SizedBox(
-                    height: headerH,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        const ColoredBox(color: overlayScrim),
-                        ArtworkImage(
-                          item: it,
-                          candidates: backdrops,
-                          backdrop: true,
-                          fallback: const SizedBox.shrink(),
-                          cacheWidth: 768,
-                          cacheHeight: 432,
-                        ),
-                        // Overlay translúcido só aqui: arte full-bleed com
-                        // scrim escuro forte atrás de título/sinopse/botões,
-                        // legível em cena clara ou escura e em qualquer tema.
-                        // Embaixo fecha no fundo opaco das abas/fileiras.
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.centerLeft,
-                              end: Alignment.centerRight,
-                              colors: [
-                                overlayScrim.withValues(alpha: 0.94),
-                                overlayScrim.withValues(alpha: 0.72),
-                                overlayScrim.withValues(alpha: 0.16),
-                              ],
-                              stops: const [0.0, 0.58, 1.0],
-                            ),
+        child: ExcludeFocus(
+          excluding: _playerOpen,
+          child: IgnorePointer(
+            ignoring: _playerOpen,
+            child: Scaffold(
+              backgroundColor: opaqueBg,
+              body: CustomScrollView(
+                controller: _scroll,
+                physics: const ClampingScrollPhysics(),
+                cacheExtent: 320,
+                slivers: [
+                  // ---- cabeçalho: backdrop grande + título à esquerda ----
+                  SliverToBoxAdapter(
+                    child: SizedBox(
+                      height: headerH,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          const ColoredBox(color: overlayScrim),
+                          ArtworkImage(
+                            item: it,
+                            candidates: backdrops,
+                            backdrop: true,
+                            fallback: const SizedBox.shrink(),
+                            cacheWidth: 768,
+                            cacheHeight: 432,
                           ),
-                        ),
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [
-                                overlayScrim.withValues(alpha: 0.28),
-                                Colors.transparent,
-                                opaqueBg,
-                              ],
-                              stops: const [0.0, 0.42, 1.0],
-                            ),
-                          ),
-                        ),
-                        Positioned(
-                          left: tvSafeX,
-                          top: 14,
-                          child: FocusBox(
-                            focusNode: _node('back'),
-                            ensureVisibleOnFocus: false,
-                            onTap: () => Navigator.pop(context),
-                            child: Container(
-                              width: 38,
-                              height: 38,
-                              decoration: const BoxDecoration(
-                                color: Color(0xB305070D),
-                                shape: BoxShape.circle,
+                          // Overlay translúcido só aqui: arte full-bleed com
+                          // scrim escuro forte atrás de título/sinopse/botões,
+                          // legível em cena clara ou escura e em qualquer tema.
+                          // Embaixo fecha no fundo opaco das abas/fileiras.
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.centerLeft,
+                                end: Alignment.centerRight,
+                                colors: [
+                                  overlayScrim.withValues(alpha: 0.94),
+                                  overlayScrim.withValues(alpha: 0.72),
+                                  overlayScrim.withValues(alpha: 0.16),
+                                ],
+                                stops: const [0.0, 0.58, 1.0],
                               ),
-                              child: const Icon(Icons.arrow_back,
-                                  color: Colors.white, size: 21),
                             ),
                           ),
-                        ),
-                        Padding(
-                          padding:
-                              EdgeInsets.fromLTRB(tvSafeX + 4, 56, tvSafeX, 14),
-                          child: FractionallySizedBox(
-                            widthFactor: 0.62,
-                            alignment: Alignment.bottomLeft,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisAlignment: MainAxisAlignment.end,
-                              children: [
-                                Text(
-                                  title,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: AppType.detailTitle(),
-                                ),
-                                if (tags.isNotEmpty) ...[
-                                  const SizedBox(height: 8),
-                                  Wrap(
-                                    spacing: 6,
-                                    children: [
-                                      for (final t in tags)
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                              horizontal: 7, vertical: 2),
-                                          decoration: BoxDecoration(
-                                            color: const Color(0xB305070D),
-                                            borderRadius:
-                                                BorderRadius.circular(999),
-                                          ),
-                                          child: Text(t,
-                                              style: const TextStyle(
-                                                  fontSize: 10,
-                                                  fontWeight: FontWeight.w500,
-                                                  color: Colors.white)),
-                                        ),
-                                    ],
-                                  ),
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  overlayScrim.withValues(alpha: 0.28),
+                                  Colors.transparent,
+                                  opaqueBg,
                                 ],
-                                if (metaLine.isNotEmpty) ...[
-                                  const SizedBox(height: 10),
-                                  Text(
-                                    metaLine,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: AppType.overlayMetadata(),
-                                  ),
-                                ],
-                                const SizedBox(height: 12),
-                                SizedBox(
-                                  width: 240,
-                                  child: FilledButton.icon(
-                                    focusNode: _node('play'),
-                                    autofocus: true,
-                                    style: ButtonStyle(
-                                      minimumSize: const WidgetStatePropertyAll(
-                                          Size(240, 40)),
-                                      backgroundColor:
-                                          const WidgetStatePropertyAll(
-                                              darkButton),
-                                      foregroundColor:
-                                          const WidgetStatePropertyAll(
-                                              Colors.white),
-                                      side: WidgetStateProperty.resolveWith(
-                                        (states) => BorderSide(
-                                          color: states
-                                                  .contains(WidgetState.focused)
-                                              ? Colors.white
-                                              : Colors.transparent,
-                                          width: 3,
-                                        ),
-                                      ),
-                                    ),
-                                    onPressed: () {
-                                      if (!isSeries) {
-                                        _play(it, const []);
-                                      } else if (continueEp != null) {
-                                        _play(
-                                          continueEp,
-                                          episodes
-                                              .skip(continueIdx + 1)
-                                              .toList(),
-                                        );
-                                      }
-                                    },
-                                    icon:
-                                        const Icon(Icons.play_arrow, size: 19),
-                                    label: Text(
-                                      continueEp != null &&
-                                              continueEp.episode > 0
-                                          ? '${hasProgress ? 'Continuar' : 'Assistir'} '
-                                              'T${continueEp.season} E${continueEp.episode}'
-                                          : (hasProgress
-                                              ? 'Continuar'
-                                              : 'Assistir'),
-                                      style: const TextStyle(
-                                        fontSize: 14,
-                                        fontWeight: AppType.buttonWeight,
-                                      ),
-                                    ),
-                                  ),
+                                stops: const [0.0, 0.42, 1.0],
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            left: tvSafeX,
+                            top: 14,
+                            child: FocusBox(
+                              focusNode: _node('back'),
+                              ensureVisibleOnFocus: false,
+                              onTap: () => Navigator.pop(context),
+                              child: Container(
+                                width: 38,
+                                height: 38,
+                                decoration: const BoxDecoration(
+                                  color: Color(0xB305070D),
+                                  shape: BoxShape.circle,
                                 ),
-                                const SizedBox(height: 10),
-                                Row(
-                                  children: [
-                                    _actionButton(
-                                      id: 'act-fav',
-                                      icon: AppState.isFav(it)
-                                          ? Icons.check
-                                          : Icons.add,
-                                      label: 'Minha lista',
-                                      active: AppState.isFav(it),
-                                      onTap: () => setState(
-                                          () => AppState.toggleFav(it)),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    _actionButton(
-                                      id: 'act-rate',
-                                      icon: AppState.ratingOf(it) == -1
-                                          ? Icons.thumb_down
-                                          : Icons.thumb_up,
-                                      label: AppState.ratingOf(it) == 0
-                                          ? 'Avaliar'
-                                          : 'Avaliar ✓',
-                                      active: AppState.ratingOf(it) != 0,
-                                      onTap: _rate,
-                                    ),
-                                    const SizedBox(width: 12),
-                                    _actionButton(
-                                      id: 'act-trailer',
-                                      icon: Icons.movie_outlined,
-                                      label: 'Trailer',
-                                      onTap: _trailer,
-                                    ),
-                                  ],
-                                ),
-                                if (effectivePlot.isNotEmpty) ...[
-                                  const SizedBox(height: 12),
+                                child: const Icon(Icons.arrow_back,
+                                    color: Colors.white, size: 21),
+                              ),
+                            ),
+                          ),
+                          Padding(
+                            padding: EdgeInsets.fromLTRB(
+                                tvSafeX + 4, 56, tvSafeX, 14),
+                            child: FractionallySizedBox(
+                              widthFactor: 0.62,
+                              alignment: Alignment.bottomLeft,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisAlignment: MainAxisAlignment.end,
+                                children: [
                                   Text(
-                                    effectivePlot,
+                                    title,
                                     maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
-                                    style: AppType.overlaySynopsis(),
+                                    style: AppType.detailTitle(),
                                   ),
-                                ],
-                                if (meta != null &&
-                                    meta!.genres.isNotEmpty) ...[
-                                  const SizedBox(height: 8),
-                                  Text(
-                                    meta!.genres.replaceAll('•', '  '),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: AppType.overlayMetadata(),
-                                  ),
-                                ],
-                                if (seriesProgress > 0) ...[
+                                  if (tags.isNotEmpty) ...[
+                                    const SizedBox(height: 8),
+                                    Wrap(
+                                      spacing: 6,
+                                      children: [
+                                        for (final t in tags)
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 7, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xB305070D),
+                                              borderRadius:
+                                                  BorderRadius.circular(999),
+                                            ),
+                                            child: Text(t,
+                                                style: const TextStyle(
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.w500,
+                                                    color: Colors.white)),
+                                          ),
+                                      ],
+                                    ),
+                                  ],
+                                  if (metaLine.isNotEmpty) ...[
+                                    const SizedBox(height: 10),
+                                    Text(
+                                      metaLine,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: AppType.overlayMetadata(),
+                                    ),
+                                  ],
                                   const SizedBox(height: 12),
                                   SizedBox(
-                                    width: 300,
-                                    child: LinearProgressIndicator(
-                                      value: seriesProgress.clamp(0.0, 1.0),
-                                      minHeight: 5,
-                                      backgroundColor: const Color(0x3310233B),
-                                      valueColor:
-                                          const AlwaysStoppedAnimation(accent),
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                // ---- abas (troca só com OK) ----
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(tvSafeX, 6, tvSafeX, 10),
-                    child: Row(
-                      children: [
-                        for (var i = 0; i < tabs.length; i++) ...[
-                          FocusBox(
-                            focusNode: _node('tab-$i'),
-                            ensureVisibleOnFocus: false,
-                            onTap: () => setState(() => _tab = i),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 6),
-                              decoration: BoxDecoration(
-                                border: Border(
-                                  bottom: BorderSide(
-                                    color:
-                                        i == tab ? accent : Colors.transparent,
-                                    width: 3,
-                                  ),
-                                ),
-                              ),
-                              child: Text(
-                                tabs[i],
-                                maxLines: 1,
-                                style: TextStyle(
-                                  fontSize: AppType.tabSize,
-                                  fontWeight: i == tab
-                                      ? AppType.tabSelectedWeight
-                                      : AppType.tabWeight,
-                                  color: i == tab ? fg : muted,
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-                // ---- conteúdo da aba ----
-                if (tabName == 'Episódios') ...[
-                  SliverToBoxAdapter(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (loading)
-                          const Padding(
-                            padding: EdgeInsets.all(24),
-                            child: Center(
-                              child: CircularProgressIndicator(color: accent),
-                            ),
-                          ),
-                        if (error.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(
-                                tvSafeX, 8, tvSafeX, 8),
-                            child: Text(error, style: TextStyle(color: fg)),
-                          ),
-                        if (seasons.isNotEmpty) ...[
-                          SizedBox(
-                            height: 58,
-                            child: ListView.builder(
-                              scrollDirection: Axis.horizontal,
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: tvSafeX),
-                              itemCount: seasonKeys.length,
-                              itemBuilder: (_, si) {
-                                final season = seasonKeys[si];
-                                final selected = season == currentSeason;
-                                return Padding(
-                                  padding: const EdgeInsets.only(
-                                      right: 8, top: 4, bottom: 4),
-                                  child: FocusBox(
-                                    focusNode: _node('season-$season'),
-                                    ensureVisibleOnFocus: false,
-                                    onTap: () =>
-                                        setState(() => selectedSeason = season),
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 18,
-                                        vertical: 10,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: selected ? darkButton : panel,
-                                        borderRadius:
-                                            BorderRadius.circular(999),
-                                        border: Border.all(
-                                          color: selected
-                                              ? accent
-                                              : Colors.transparent,
+                                    width: 240,
+                                    child: FilledButton.icon(
+                                      focusNode: _node('play'),
+                                      autofocus: true,
+                                      style: ButtonStyle(
+                                        minimumSize:
+                                            const WidgetStatePropertyAll(
+                                                Size(240, 40)),
+                                        backgroundColor:
+                                            const WidgetStatePropertyAll(
+                                                darkButton),
+                                        foregroundColor:
+                                            const WidgetStatePropertyAll(
+                                                Colors.white),
+                                        side: WidgetStateProperty.resolveWith(
+                                          (states) => BorderSide(
+                                            color: states.contains(
+                                                    WidgetState.focused)
+                                                ? Colors.white
+                                                : Colors.transparent,
+                                            width: 3,
+                                          ),
                                         ),
                                       ),
-                                      child: Text(
-                                        season == 0
-                                            ? 'Episódios'
-                                            : '${selected ? '✓ ' : ''}Temporada $season',
-                                        style: TextStyle(
+                                      onPressed: () {
+                                        if (!isSeries) {
+                                          _play(it, const []);
+                                        } else if (continueEp != null) {
+                                          _play(
+                                            continueEp,
+                                            episodes
+                                                .skip(continueIdx + 1)
+                                                .toList(),
+                                          );
+                                        }
+                                      },
+                                      icon: const Icon(Icons.play_arrow,
+                                          size: 19),
+                                      label: Text(
+                                        continueEp != null &&
+                                                continueEp.episode > 0
+                                            ? '${hasProgress ? 'Continuar' : 'Assistir'} '
+                                                'T${continueEp.season} E${continueEp.episode}'
+                                            : (hasProgress
+                                                ? 'Continuar'
+                                                : 'Assistir'),
+                                        style: const TextStyle(
                                           fontSize: 14,
-                                          fontWeight: selected
-                                              ? FontWeight.w600
-                                              : FontWeight.w500,
-                                          color: selected ? Colors.white : fg,
+                                          fontWeight: AppType.buttonWeight,
                                         ),
                                       ),
                                     ),
                                   ),
-                                );
-                              },
-                            ),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(
-                                tvSafeX, 8, tvSafeX, 10),
-                            child: Text(
-                              '${eps.length} ${eps.length == 1 ? 'episódio' : 'episódios'}',
-                              style: TextStyle(color: muted),
+                                  const SizedBox(height: 10),
+                                  Row(
+                                    children: [
+                                      _actionButton(
+                                        id: 'act-fav',
+                                        icon: AppState.isFav(it)
+                                            ? Icons.check
+                                            : Icons.add,
+                                        label: 'Minha lista',
+                                        active: AppState.isFav(it),
+                                        onTap: () => setState(
+                                            () => AppState.toggleFav(it)),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      _actionButton(
+                                        id: 'act-rate',
+                                        icon: AppState.ratingOf(it) == -1
+                                            ? Icons.thumb_down
+                                            : Icons.thumb_up,
+                                        label: AppState.ratingOf(it) == 0
+                                            ? 'Avaliar'
+                                            : 'Avaliar ✓',
+                                        active: AppState.ratingOf(it) != 0,
+                                        onTap: _rate,
+                                      ),
+                                      const SizedBox(width: 12),
+                                      _actionButton(
+                                        id: 'act-trailer',
+                                        icon: Icons.movie_outlined,
+                                        label: 'Trailer',
+                                        onTap: _trailer,
+                                      ),
+                                    ],
+                                  ),
+                                  if (effectivePlot.isNotEmpty) ...[
+                                    const SizedBox(height: 12),
+                                    Text(
+                                      effectivePlot,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: AppType.overlaySynopsis(),
+                                    ),
+                                  ],
+                                  if (meta != null &&
+                                      meta!.genres.isNotEmpty) ...[
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      meta!.genres.replaceAll('•', '  '),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: AppType.overlayMetadata(),
+                                    ),
+                                  ],
+                                  if (seriesProgress > 0) ...[
+                                    const SizedBox(height: 12),
+                                    SizedBox(
+                                      width: 300,
+                                      child: LinearProgressIndicator(
+                                        value: seriesProgress.clamp(0.0, 1.0),
+                                        minHeight: 5,
+                                        backgroundColor:
+                                            const Color(0x3310233B),
+                                        valueColor:
+                                            const AlwaysStoppedAnimation(
+                                                accent),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
                             ),
                           ),
                         ],
-                        if (!loading && seasons.isEmpty && error.isEmpty)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(
-                                tvSafeX, 8, tvSafeX, 24),
-                            child: Text(
-                              'Nenhum episódio encontrado para esta série.',
-                              style: TextStyle(fontSize: 16, color: muted),
-                            ),
-                          ),
-                      ],
+                      ),
                     ),
                   ),
-                  SliverList.builder(
-                    itemCount: eps.length,
-                    itemBuilder: (_, i) => episodeTile(eps[i], i),
-                  ),
-                  const SliverToBoxAdapter(child: SizedBox(height: 28)),
-                ] else if (tabName == 'Relacionados')
+                  // ---- abas (troca só com OK) ----
                   SliverToBoxAdapter(
-                    child: _posterRow(
-                      related,
-                      'Sem títulos relacionados ainda.',
+                    child: Padding(
+                      padding:
+                          const EdgeInsets.fromLTRB(tvSafeX, 6, tvSafeX, 10),
+                      child: Row(
+                        children: [
+                          for (var i = 0; i < tabs.length; i++) ...[
+                            FocusBox(
+                              focusNode: _node('tab-$i'),
+                              ensureVisibleOnFocus: false,
+                              onTap: () => setState(() => _tab = i),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 10, vertical: 6),
+                                decoration: BoxDecoration(
+                                  border: Border(
+                                    bottom: BorderSide(
+                                      color: i == tab
+                                          ? accent
+                                          : Colors.transparent,
+                                      width: 3,
+                                    ),
+                                  ),
+                                ),
+                                child: Text(
+                                  tabs[i],
+                                  maxLines: 1,
+                                  style: TextStyle(
+                                    fontSize: AppType.tabSize,
+                                    fontWeight: i == tab
+                                        ? AppType.tabSelectedWeight
+                                        : AppType.tabWeight,
+                                    color: i == tab ? fg : muted,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                          ],
+                        ],
+                      ),
                     ),
-                  )
-                else
-                  SliverToBoxAdapter(child: extras()),
-              ],
+                  ),
+                  // ---- conteúdo da aba ----
+                  if (tabName == 'Episódios') ...[
+                    SliverToBoxAdapter(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (loading)
+                            const Padding(
+                              padding: EdgeInsets.all(24),
+                              child: Center(
+                                child: CircularProgressIndicator(color: accent),
+                              ),
+                            ),
+                          if (error.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(
+                                  tvSafeX, 8, tvSafeX, 8),
+                              child: Text(error, style: TextStyle(color: fg)),
+                            ),
+                          if (seasons.isNotEmpty) ...[
+                            SizedBox(
+                              height: 58,
+                              child: ListView.builder(
+                                scrollDirection: Axis.horizontal,
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: tvSafeX),
+                                itemCount: seasonKeys.length,
+                                itemBuilder: (_, si) {
+                                  final season = seasonKeys[si];
+                                  final selected = season == currentSeason;
+                                  return Padding(
+                                    padding: const EdgeInsets.only(
+                                        right: 8, top: 4, bottom: 4),
+                                    child: FocusBox(
+                                      focusNode: _node('season-$season'),
+                                      ensureVisibleOnFocus: false,
+                                      onTap: () => setState(
+                                          () => selectedSeason = season),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 18,
+                                          vertical: 10,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: selected ? darkButton : panel,
+                                          borderRadius:
+                                              BorderRadius.circular(999),
+                                          border: Border.all(
+                                            color: selected
+                                                ? accent
+                                                : Colors.transparent,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          season == 0
+                                              ? 'Episódios'
+                                              : '${selected ? '✓ ' : ''}Temporada $season',
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: selected
+                                                ? FontWeight.w600
+                                                : FontWeight.w500,
+                                            color: selected ? Colors.white : fg,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(
+                                  tvSafeX, 8, tvSafeX, 10),
+                              child: Text(
+                                '${eps.length} ${eps.length == 1 ? 'episódio' : 'episódios'}',
+                                style: TextStyle(color: muted),
+                              ),
+                            ),
+                          ],
+                          if (!loading && seasons.isEmpty && error.isEmpty)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(
+                                  tvSafeX, 8, tvSafeX, 24),
+                              child: Text(
+                                'Nenhum episódio encontrado para esta série.',
+                                style: TextStyle(fontSize: 16, color: muted),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    SliverList.builder(
+                      itemCount: eps.length,
+                      itemBuilder: (_, i) => episodeTile(eps[i], i),
+                    ),
+                    const SliverToBoxAdapter(child: SizedBox(height: 28)),
+                  ] else if (tabName == 'Relacionados')
+                    SliverToBoxAdapter(
+                      child: _posterRow(
+                        related,
+                        'Sem títulos relacionados ainda.',
+                      ),
+                    )
+                  else
+                    SliverToBoxAdapter(child: extras()),
+                ],
+              ),
             ),
           ),
         ),
-      ),
       ),
     );
   }
@@ -11101,7 +11289,6 @@ Future<void> navigateFromMenu(
   }
 }
 
-
 class _CategoryTile extends StatefulWidget {
   const _CategoryTile({
     required this.label,
@@ -11125,7 +11312,7 @@ class _CategoryTileState extends State<_CategoryTile> {
   bool focused = false;
   @override
   Widget build(BuildContext context) {
-    final strong = focused || widget.selected;
+    final strong = focused;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 3),
       child: InkWell(
@@ -11152,8 +11339,14 @@ class _CategoryTileState extends State<_CategoryTile> {
             color: strong ? Colors.white : panel,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
-              color: focused ? Colors.white : Colors.transparent,
-              width: 4,
+              // focada: branco sólido; selecionada sem foco: só a
+              // borda branca fina (não parece focada)
+              color: focused
+                  ? Colors.white
+                  : widget.selected
+                      ? Colors.white.withValues(alpha: 0.65)
+                      : Colors.transparent,
+              width: focused ? 4 : 2,
             ),
           ),
           child: Text(
@@ -11213,6 +11406,11 @@ class _BrowsePageState extends State<BrowsePage> {
   late int _menuIdx = _selectedMenuIndex;
   int _gridLimit = 360;
   int _focusToken = 0;
+  final _gridByGroup = <String, int>{};
+  String? _pendingGroup;
+  bool _hasPendingGroup = false;
+  Timer? _catTimer;
+  DateTime? _lastArrowAt;
   final _menuNodes = [for (var i = 0; i < 6; i++) FocusNode()];
   final _catNodes = <int, FocusNode>{};
   final _gridNodes = <int, FocusNode>{};
@@ -11299,6 +11497,13 @@ class _BrowsePageState extends State<BrowsePage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (_catIdx > 0) _scrollCatTo(_catIdx);
+      // Foco inicial garantido (categoria profunda do "Ver tudo"
+      // pode não estar montada p/ o autofocus do tile).
+      if (_hasCategories) {
+        _focusCat(_catIdx, applyNow: true);
+      } else if (_shown.isNotEmpty) {
+        _focusGrid(_gridIdx);
+      }
       EnrichmentQueue.enqueue(_base.take(8));
       // Abriu pelo cache enxuto: completa a lista agora (deduplicado
       // se já estiver baixando; erro mantém o salvo — SWR).
@@ -11318,6 +11523,7 @@ class _BrowsePageState extends State<BrowsePage> {
     for (final n in _gridNodes.values) {
       n.dispose();
     }
+    _catTimer?.cancel();
     _emptyNode.dispose();
     _catScroll.dispose();
     _gridScroll.dispose();
@@ -11367,26 +11573,60 @@ class _BrowsePageState extends State<BrowsePage> {
   void _focusMenu(int i) {
     _zone = 0;
     _menuIdx = i.clamp(0, _menuNodes.length - 1);
-    TvNav.report(
-        screen: widget.title, zone: 'header', column: _menuIdx);
+    TvNav.report(screen: widget.title, zone: 'header', column: _menuIdx);
     final token = ++_focusToken;
     _menuNodes[_menuIdx].requestFocus();
     _requestFocus(_menuNodes[_menuIdx], token);
   }
 
-  void _focusCat(int i) {
+  void _applyGroup(String? g) {
+    _catTimer?.cancel();
+    _hasPendingGroup = false;
+    _pendingGroup = null;
+    if (g == group) return;
+    _gridByGroup[group ?? ''] = _gridIdx;
+    setState(() {
+      group = g;
+      _gridIdx = _gridByGroup[g ?? ''] ?? 0;
+      _gridLimit = 360;
+      final shown = _shown;
+      if (shown.isNotEmpty) {
+        _gridIdx = _gridIdx.clamp(0, shown.length - 1);
+        if (_gridIdx >= _gridLimit) {
+          _gridLimit = ((_gridIdx ~/ 360) + 1) * 360;
+        }
+      } else {
+        _gridIdx = 0;
+      }
+    });
+    if (_gridScroll.hasClients) {
+      if (_gridIdx == 0) {
+        _gridScroll.jumpTo(0);
+      } else {
+        _scrollGridTo(_gridIdx);
+      }
+    }
+  }
+
+  void _focusCat(int i, {bool applyNow = false}) {
     if (!_hasCategories) return;
     final total = _groups.length + 1;
     _zone = 1;
     _catIdx = i.clamp(0, total - 1);
     final g = _catIdx == 0 ? null : _groups[_catIdx - 1];
     if (g != group) {
-      setState(() {
-        group = g;
-        _gridIdx = 0;
-        _gridLimit = 360;
-      });
-      if (_gridScroll.hasClients) _gridScroll.jumpTo(0);
+      if (applyNow) {
+        _applyGroup(g);
+      } else {
+        // Segurando ↓ nas categorias, a grade só troca quando parar
+        // (reconstruir a cada passo travava o Lite); → aplica já.
+        _pendingGroup = g;
+        _hasPendingGroup = true;
+        _catTimer?.cancel();
+        _catTimer = Timer(const Duration(milliseconds: 240), () {
+          if (mounted && _hasPendingGroup) _applyGroup(_pendingGroup);
+        });
+      }
     }
     TvNav.report(
         screen: widget.title,
@@ -11400,6 +11640,7 @@ class _BrowsePageState extends State<BrowsePage> {
   }
 
   void _focusGrid(int i) {
+    if (_hasPendingGroup) _applyGroup(_pendingGroup);
     final shown = _shown;
     if (shown.isEmpty) {
       _focusEmpty();
@@ -11407,10 +11648,10 @@ class _BrowsePageState extends State<BrowsePage> {
     }
     _zone = 2;
     _gridIdx = i.clamp(0, shown.length - 1);
+    _gridByGroup[group ?? ''] = _gridIdx;
     // Paginação: a grade monta só até o limite atual; aproximar do
     // fim libera o próximo bloco, até alcançar todos os itens.
-    if (_gridIdx >= _gridLimit - _cols * 2 &&
-        _gridLimit < shown.length) {
+    if (_gridIdx >= _gridLimit - _cols * 2 && _gridLimit < shown.length) {
       setState(() {
         _gridLimit = min(shown.length, _gridLimit + 360);
       });
@@ -11446,7 +11687,8 @@ class _BrowsePageState extends State<BrowsePage> {
     }
   }
 
-  Future<void> _openGridItem(int i, List<Item> shown, List<Item> liveList) async {
+  Future<void> _openGridItem(
+      int i, List<Item> shown, List<Item> liveList) async {
     _zone = 2;
     _gridIdx = i;
     await openItem(context, shown[i], liveList: liveList);
@@ -11462,6 +11704,14 @@ class _BrowsePageState extends State<BrowsePage> {
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     final k = event.logicalKey;
+    if (event is KeyRepeatEvent) {
+      final now = DateTime.now();
+      if (_lastArrowAt != null &&
+          now.difference(_lastArrowAt!) < const Duration(milliseconds: 55)) {
+        return KeyEventResult.handled;
+      }
+      _lastArrowAt = now;
+    }
     final up = k == LogicalKeyboardKey.arrowUp;
     final down = k == LogicalKeyboardKey.arrowDown;
     final left = k == LogicalKeyboardKey.arrowLeft;
@@ -11541,215 +11791,221 @@ class _BrowsePageState extends State<BrowsePage> {
       onKeyEvent: _handleKey,
       child: UnderPlayerIsolation(
         child: Scaffold(
-        backgroundColor: opaqueBg,
-        body: TopNavLayout(
-          overlay: false,
-          selected: widget.favOnly
-              ? 'favs'
-              : widget.recentOnly
-                  ? 'novidades'
-                  : switch (widget.kind) {
-                      Kind.live => 'live',
-                      Kind.movie => 'movie',
-                      Kind.series => 'series',
-                      null => 'inicio',
-                    },
-          focusNodes: _menuNodes,
-          onFocusIndex: (i) {
-            _zone = 0;
-            _menuIdx = i;
-          },
-          onSelect: (id) => navigateFromMenu(
-            context,
-            id,
-            onReturn: () {
-              if (mounted) {
-                setState(() {});
-                _restoreFocus();
-              }
+          backgroundColor: opaqueBg,
+          body: TopNavLayout(
+            overlay: false,
+            selected: widget.favOnly
+                ? 'favs'
+                : widget.recentOnly
+                    ? 'novidades'
+                    : switch (widget.kind) {
+                        Kind.live => 'live',
+                        Kind.movie => 'movie',
+                        Kind.series => 'series',
+                        null => 'inicio',
+                      },
+            focusNodes: _menuNodes,
+            onFocusIndex: (i) {
+              _zone = 0;
+              _menuIdx = i;
             },
-          ),
-          child: ColoredBox(
-            color: opaqueBg,
-            child: Padding(
-              padding: EdgeInsets.zero,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(tvSafeX, 16, tvSafeX, 8),
-                    child: Row(
-                      children: [
-                        Text(
-                          widget.title,
-                          style: TextStyle(
-                            fontSize: 26,
-                            fontWeight: FontWeight.w600,
-                            color: fg,
+            onSelect: (id) => navigateFromMenu(
+              context,
+              id,
+              onReturn: () {
+                if (mounted) {
+                  setState(() {});
+                  _restoreFocus();
+                }
+              },
+            ),
+            child: ColoredBox(
+              color: opaqueBg,
+              child: Padding(
+                padding: EdgeInsets.zero,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding:
+                          const EdgeInsets.fromLTRB(tvSafeX, 16, tvSafeX, 8),
+                      child: Row(
+                        children: [
+                          Text(
+                            widget.title,
+                            style: TextStyle(
+                              fontSize: 26,
+                              fontWeight: FontWeight.w600,
+                              color: fg,
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 16),
-                        Flexible(
-                          child: Text(
-                            group ??
-                                (widget.recentOnly
-                                    ? 'Adicionados recentemente'
-                                    : 'Todas as categorias'),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 17, color: muted),
-                          ),
-                        ),
-                        // estado contido só na aba Ao vivo, nunca vazando
-                        // como barra fantasma nas outras telas
-                        if (widget.kind == Kind.live && AppState.loading) ...[
                           const SizedBox(width: 16),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: panel,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
+                          Flexible(
                             child: Text(
-                              'Organizando canais…',
+                              group ??
+                                  (widget.recentOnly
+                                      ? 'Adicionados recentemente'
+                                      : 'Todas as categorias'),
                               maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 17, color: muted),
+                            ),
+                          ),
+                          // estado contido só na aba Ao vivo, nunca vazando
+                          // como barra fantasma nas outras telas
+                          if (widget.kind == Kind.live && AppState.loading) ...[
+                            const SizedBox(width: 16),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: panel,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                'Organizando canais…',
+                                maxLines: 1,
+                                style: TextStyle(fontSize: 14, color: muted),
+                              ),
+                            ),
+                          ],
+                          const Spacer(),
+                          Flexible(
+                            child: Text(
+                              AppState.catalogStatusLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.right,
                               style: TextStyle(fontSize: 14, color: muted),
                             ),
                           ),
-                        ],
-                        const Spacer(),
-                        Flexible(
-                          child: Text(
-                            AppState.catalogStatusLabel,
+                          const SizedBox(width: 16),
+                          Text(
+                            'Voltar retorna ao início',
                             maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.right,
                             style: TextStyle(fontSize: 14, color: muted),
                           ),
-                        ),
-                        const SizedBox(width: 16),
-                        Text(
-                          'Voltar retorna ao início',
-                          maxLines: 1,
-                          style: TextStyle(fontSize: 14, color: muted),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                  Expanded(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (_hasCategories)
-                          SizedBox(
-                            width: 292,
-                            child: ListView.builder(
-                              controller: _catScroll,
-                              padding: const EdgeInsets.fromLTRB(12, 6, 8, 20),
-                              itemExtent: 56,
-                              itemCount: groups.length + 1,
-                              itemBuilder: (_, i) {
-                                final g = i == 0 ? null : groups[i - 1];
-                                final selected = group == g;
-                                return _CategoryTile(
-                                  label: g ?? 'Todas',
-                                  selected: selected,
-                                  focusNode: _catNode(i),
-                                  autofocus: i == _catIdx,
-                                  onFocus: () {
-                                    _zone = 1;
-                                    _catIdx = i;
-                                  },
-                                  onTap: () {
-                                    _focusCat(i);
-                                    _focusGrid(0);
-                                  },
-                                );
-                              },
+                    Expanded(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (_hasCategories)
+                            SizedBox(
+                              width: 292,
+                              child: ListView.builder(
+                                controller: _catScroll,
+                                cacheExtent: 336,
+                                padding:
+                                    const EdgeInsets.fromLTRB(12, 6, 8, 20),
+                                itemExtent: 56,
+                                itemCount: groups.length + 1,
+                                itemBuilder: (_, i) {
+                                  final g = i == 0 ? null : groups[i - 1];
+                                  final selected = group == g;
+                                  return _CategoryTile(
+                                    label: g ?? 'Todas',
+                                    selected: selected,
+                                    focusNode: _catNode(i),
+                                    autofocus: i == _catIdx,
+                                    onFocus: () {
+                                      _zone = 1;
+                                      _catIdx = i;
+                                    },
+                                    onTap: () {
+                                      _focusCat(i, applyNow: true);
+                                      _focusGrid(_gridIdx);
+                                    },
+                                  );
+                                },
+                              ),
                             ),
-                          ),
-                        Expanded(
-                          child: shown.isEmpty
-                              ? Center(
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(24),
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Text(
-                                          widget.favOnly
-                                              ? 'Sua lista de favoritos está vazia.'
-                                              : 'Nada em ${widget.title} ainda. Adicione uma lista para ver o conteúdo aqui.',
-                                          textAlign: TextAlign.center,
-                                          style: TextStyle(
-                                              fontSize: 18, color: fg),
-                                        ),
-                                        const SizedBox(height: 16),
-                                        FilledButton.icon(
-                                          focusNode: _emptyNode,
-                                          autofocus: !_hasCategories,
-                                          onPressed: () => navigateFromMenu(
-                                            context,
-                                            'add',
-                                            onReturn: () {
-                                              if (mounted) {
-                                                setState(() {});
-                                                _restoreFocus();
-                                              }
-                                            },
+                          Expanded(
+                            child: shown.isEmpty
+                                ? Center(
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(24),
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            widget.favOnly
+                                                ? 'Sua lista de favoritos está vazia.'
+                                                : 'Nada em ${widget.title} ainda. Adicione uma lista para ver o conteúdo aqui.',
+                                            textAlign: TextAlign.center,
+                                            style: TextStyle(
+                                                fontSize: 18, color: fg),
                                           ),
-                                          icon: const Icon(Icons.playlist_add),
-                                          label: const Text('Adicionar lista'),
-                                        ),
-                                      ],
+                                          const SizedBox(height: 16),
+                                          FilledButton.icon(
+                                            focusNode: _emptyNode,
+                                            autofocus: !_hasCategories,
+                                            onPressed: () => navigateFromMenu(
+                                              context,
+                                              'add',
+                                              onReturn: () {
+                                                if (mounted) {
+                                                  setState(() {});
+                                                  _restoreFocus();
+                                                }
+                                              },
+                                            ),
+                                            icon:
+                                                const Icon(Icons.playlist_add),
+                                            label:
+                                                const Text('Adicionar lista'),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  )
+                                : GridView.builder(
+                                    controller: _gridScroll,
+                                    cacheExtent: 560,
+                                    padding: const EdgeInsets.fromLTRB(
+                                        12, 12, 12, 48),
+                                    gridDelegate:
+                                        SliverGridDelegateWithFixedCrossAxisCount(
+                                      crossAxisCount: _cols,
+                                      // aspecto casado com o card (pôster 2:3 /
+                                      // banner 16:9 + respiro de foco); o gap
+                                      // vem só do padding do card, consistente
+                                      childAspectRatio: widget.kind == Kind.live
+                                          ? 1.66
+                                          : 0.66,
+                                      crossAxisSpacing: 0,
+                                      mainAxisSpacing: 0,
+                                    ),
+                                    itemCount: min(shown.length, _gridLimit),
+                                    itemBuilder: (_, i) => Poster(
+                                      key: ValueKey('grade-${shown[i].key}'),
+                                      item: shown[i],
+                                      horizontal: widget.kind == Kind.live,
+                                      width: posterCardWidth,
+                                      focusNode: _gridNode(i),
+                                      autofocus: !_hasCategories && i == 0,
+                                      ensureVisibleOnFocus: false,
+                                      scaleOnFocus: false,
+                                      onFocus: () {
+                                        _zone = 2;
+                                        _gridIdx = i;
+                                      },
+                                      onTap: () =>
+                                          _openGridItem(i, shown, liveList),
                                     ),
                                   ),
-                                )
-                              : GridView.builder(
-                                  controller: _gridScroll,
-                                  cacheExtent: 70,
-                                  padding:
-                                      const EdgeInsets.fromLTRB(12, 12, 12, 48),
-                                  gridDelegate:
-                                      SliverGridDelegateWithFixedCrossAxisCount(
-                                    crossAxisCount: _cols,
-                                    // aspecto casado com o card (pôster 2:3 /
-                                    // banner 16:9 + respiro de foco); o gap
-                                    // vem só do padding do card, consistente
-                                    childAspectRatio:
-                                        widget.kind == Kind.live ? 1.66 : 0.66,
-                                    crossAxisSpacing: 0,
-                                    mainAxisSpacing: 0,
-                                  ),
-                                  itemCount: min(shown.length, _gridLimit),
-                                  itemBuilder: (_, i) => Poster(
-                                    key: ValueKey('grade-${shown[i].key}'),
-                                    item: shown[i],
-                                    horizontal: widget.kind == Kind.live,
-                                    width: posterCardWidth,
-                                    focusNode: _gridNode(i),
-                                    autofocus: !_hasCategories && i == 0,
-                                    ensureVisibleOnFocus: false,
-                                    scaleOnFocus: false,
-                                    onFocus: () {
-                                      _zone = 2;
-                                      _gridIdx = i;
-                                    },
-                                    onTap: () =>
-                                        _openGridItem(i, shown, liveList),
-                                  ),
-                                ),
-                        ),
-                      ],
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
           ),
         ),
       ),
@@ -11814,8 +12070,7 @@ class _SearchPageState extends State<SearchPage> {
     final now = DateTime.now();
     if (event is KeyRepeatEvent &&
         _lastKeyArrowAt != null &&
-        now.difference(_lastKeyArrowAt!) <
-            const Duration(milliseconds: 130)) {
+        now.difference(_lastKeyArrowAt!) < const Duration(milliseconds: 130)) {
       return KeyEventResult.handled;
     }
     _lastKeyArrowAt = now;
@@ -12020,8 +12275,7 @@ class _SearchPageState extends State<SearchPage> {
                           Expanded(
                             child: Focus(
                               canRequestFocus: false,
-                              onKeyEvent: (_, event) =>
-                                  _handleKeyArrow(event),
+                              onKeyEvent: (_, event) => _handleKeyArrow(event),
                               child: SingleChildScrollView(
                                 controller: _keyScroll,
                                 child: LayoutBuilder(
@@ -12029,9 +12283,9 @@ class _SearchPageState extends State<SearchPage> {
                                     final cols =
                                         constraints.maxWidth >= 260 ? 6 : 5;
                                     _keyCols = cols;
-                                    final keyW =
-                                        (constraints.maxWidth - (cols - 1) * 6) /
-                                            cols;
+                                    final keyW = (constraints.maxWidth -
+                                            (cols - 1) * 6) /
+                                        cols;
                                     final cells = _keyCells(cols);
                                     final rowCount = cells.last.$1 + 1;
                                     Widget keyButton(int i) {
@@ -12050,9 +12304,8 @@ class _SearchPageState extends State<SearchPage> {
                                           ),
                                           onFocusChange: (v) {
                                             if (v) {
-                                              _revealKey(
-                                                  _keyNodes[i].context ??
-                                                      context);
+                                              _revealKey(_keyNodes[i].context ??
+                                                  context);
                                             }
                                           },
                                           onPressed: () {
@@ -13039,6 +13292,8 @@ class _HomePageState extends State<HomePage> {
   DateTime? _lastArrowAt;
   List<_HomeRow> _homeRows = const [];
   String _lastRowTitle = '';
+  String _originRowId = '';
+  String _originItemKey = '';
   Timer? _metaRefreshTimer;
   bool _focusEnsureScheduled = false;
   Timer? _delayedRefreshTimer;
@@ -13056,7 +13311,15 @@ class _HomePageState extends State<HomePage> {
       } else {
         var idx = _homeRows.indexWhere((r) => r.id == _lastRowTitle);
         if (idx < 0) idx = (_zone - 1).clamp(0, _homeRows.length - 1);
-        _focusRow(idx, _colIdx);
+        // Volta ao CARD de origem (pela chave), mesmo se Continuar
+        // reordenou ou o catálogo completou atrás; índice é reserva.
+        var col = _colIdx;
+        if (_originRowId == _homeRows[idx].id && _originItemKey.isNotEmpty) {
+          final at =
+              _homeRows[idx].items.indexWhere((e) => e.key == _originItemKey);
+          if (at >= 0) col = at;
+        }
+        _focusRow(idx, col);
       }
     });
   }
@@ -13066,8 +13329,7 @@ class _HomePageState extends State<HomePage> {
   ScrollController _rowScroll(String title) =>
       _rowScrolls.putIfAbsent(title, ScrollController.new);
 
-  GlobalKey _rowKey(String title) =>
-      _rowKeys.putIfAbsent(title, GlobalKey.new);
+  GlobalKey _rowKey(String title) => _rowKeys.putIfAbsent(title, GlobalKey.new);
 
   // Destino lazy pode não estar montado no frame da seta: tenta de
   // novo por alguns frames. Token novo (segurar seta) cancela o
@@ -13219,11 +13481,19 @@ class _HomePageState extends State<HomePage> {
       if (rowIdx == 0) {
         _focusMenu(_menuIdx);
       } else {
-        _focusRow(rowIdx - 1, _spatialCol(rowIdx, _colIdx, rowIdx - 1));
+        // Coluna lembrada da fileira de destino; espacial só na
+        // primeira visita a ela.
+        _focusRow(
+            rowIdx - 1,
+            _rowRemembered[_homeRows[rowIdx - 1].id] ??
+                _spatialCol(rowIdx, _colIdx, rowIdx - 1));
       }
     }
     if (down && rowIdx < _homeRows.length - 1) {
-      _focusRow(rowIdx + 1, _spatialCol(rowIdx, _colIdx, rowIdx + 1));
+      _focusRow(
+          rowIdx + 1,
+          _rowRemembered[_homeRows[rowIdx + 1].id] ??
+              _spatialCol(rowIdx, _colIdx, rowIdx + 1));
     }
     return KeyEventResult.handled;
   }
@@ -13267,8 +13537,7 @@ class _HomePageState extends State<HomePage> {
           final r = _homeRows[i];
           offset += _rowHeights[r.id] ?? (r.horizontal ? 194.0 : 258.0);
         }
-        _scroll.jumpTo(
-            offset.clamp(0.0, _scroll.position.maxScrollExtent));
+        _scroll.jumpTo(offset.clamp(0.0, _scroll.position.maxScrollExtent));
       }
     }
     _scrollRowToCol(title, c, horizontal);
@@ -13316,8 +13585,7 @@ class _HomePageState extends State<HomePage> {
       ),
     );
     if (!mounted) return;
-    setState(
-        () => hasSources = enabledSources().isNotEmpty);
+    setState(() => hasSources = enabledSources().isNotEmpty);
     if (hasSources && AppState.items.isEmpty) _boot();
   }
 
@@ -13378,41 +13646,41 @@ class _HomePageState extends State<HomePage> {
           : sources.length > 1
               ? '${sources.length} listas carregadas'
               : '${s.name} carregada';
-      if (!force &&
-          (PlayerSettings.autoCatalog ||
-              !AppState.catalogComplete)) {
+      if (!force && (PlayerSettings.autoCatalog || !AppState.catalogComplete)) {
         _delayedRefreshTimer?.cancel();
         // Cache enxuto completa logo (2s). Catálogo completo
         // salvo abre na hora e só confere novidade do provedor
         // atrás, quando a conferência vence (30 min) — conteúdo
         // novo entra sozinho, sem baixar tudo a cada abertura.
-        final checkDue = !AppState.catalogComplete ||
-            sources.any(providerCheckDue);
+        final checkDue =
+            !AppState.catalogComplete || sources.any(providerCheckDue);
         if (!checkDue) {
           scheduleProviderCheck();
         } else
-        _delayedRefreshTimer = Timer(
-            Duration(seconds: AppState.catalogComplete ? 30 : 2), () {
-          if (!mounted) return;
-          if (playerPlaying.value || topRouteIsPlayer.value) {
-            // tenta de novo depois do vídeo, sem perder a completação
-            _delayedRefreshTimer = Timer(const Duration(seconds: 30), () {
-              if (mounted && !AppState.catalogComplete) {
-                unawaited(loadAllEnabledSources(refresh: true, background: true)
-                    .then((_) { if (mounted) setState(() {}); })
-                    .catchError((_) {}));
-              }
-            });
-            return;
-          }
-          unawaited(() async {
-            await loadAllEnabledSources(refresh: true, background: true);
-            if (mounted) setState(() {});
-          }()
-              .catchError((_) {}));
-        });
+          _delayedRefreshTimer =
+              Timer(Duration(seconds: AppState.catalogComplete ? 8 : 2), () {
+            if (!mounted) return;
+            if (playerPlaying.value || topRouteIsPlayer.value) {
+              // tenta de novo depois do vídeo, sem perder a completação
+              _delayedRefreshTimer = Timer(const Duration(seconds: 30), () {
+                if (mounted && !AppState.catalogComplete) {
+                  unawaited(
+                      loadAllEnabledSources(refresh: true, background: true)
+                          .then((_) {
+                    if (mounted) setState(() {});
+                  }).catchError((_) {}));
+                }
+              });
+              return;
+            }
+            unawaited(() async {
+              await loadAllEnabledSources(refresh: true, background: true);
+              if (mounted) setState(() {});
+            }()
+                .catchError((_) {}));
+          });
         _delayedWorkTimer?.cancel();
-        _delayedWorkTimer = Timer(const Duration(seconds: 20), () {
+        _delayedWorkTimer = Timer(const Duration(seconds: 12), () {
           if (!mounted || playerPlaying.value) return;
           for (final src in sources) unawaited(refreshEpg(src));
           final cat = AppState.catalog;
@@ -13444,6 +13712,8 @@ class _HomePageState extends State<HomePage> {
 
   void _tapRowItem(String title, List<Item> list, int i, {bool live = false}) {
     if (PlayerRouteGuard.isOpen || PlayerRouteGuard.transitioning) return;
+    _originRowId = _lastRowTitle;
+    _originItemKey = i < list.length ? list[i].key : '';
     // Continuar assistindo: retomada direta no ponto exato
     if (title == 'Continuar assistindo') {
       final it = list[i];
@@ -13496,6 +13766,8 @@ class _HomePageState extends State<HomePage> {
 
   void _openSeeAll(_HomeRow r) {
     if (PlayerRouteGuard.isOpen || PlayerRouteGuard.transitioning) return;
+    _originRowId = r.id;
+    _originItemKey = '';
     final kindTitle = switch (r.kind) {
       Kind.movie => 'Filmes',
       Kind.series => 'Séries',
@@ -13842,16 +14114,14 @@ class _HomePageState extends State<HomePage> {
     addRow(_HomeRow('series', 'Séries', series,
         kind: Kind.series, total: catalog?.series.length ?? 0));
     addRow(_HomeRow('ao-vivo', 'Ao vivo', live,
-        horizontal: true,
-        kind: Kind.live,
-        total: catalog?.live.length ?? 0));
+        horizontal: true, kind: Kind.live, total: catalog?.live.length ?? 0));
     final bestMovies = [
       for (final it in catalog?.trending ?? const <Item>[])
         if (it.kind == Kind.movie) it,
     ];
     if (bestMovies.length >= 4) {
-      addRow(_HomeRow('melhores-filmes', 'Melhores filmes',
-          bestMovies.take(18).toList(),
+      addRow(_HomeRow(
+          'melhores-filmes', 'Melhores filmes', bestMovies.take(18).toList(),
           kind: Kind.movie, fixedItems: bestMovies, total: bestMovies.length));
     }
     final classics = catalog?.classics ?? const <Item>[];
@@ -13908,10 +14178,7 @@ class _HomePageState extends State<HomePage> {
     // Destaque prefere arte larga de verdade; sem nenhuma, o
     // primeiro vale (fundo desfocado preenche o quadro).
     for (final it in featuredPool) {
-      final meta = MetadataCache.forItem(it);
-      if ((meta?.backdrop ?? '').isNotEmpty ||
-          (meta?.altBackdrops.isNotEmpty ?? false) ||
-          it.backdrop.isNotEmpty) {
+      if (AppState.backdropCandidates(it).isNotEmpty) {
         featured = it;
         break;
       }
@@ -13938,7 +14205,7 @@ class _HomePageState extends State<HomePage> {
           if (event is KeyRepeatEvent &&
               _lastArrowAt != null &&
               now.difference(_lastArrowAt!) <
-                  const Duration(milliseconds: 130)) {
+                  const Duration(milliseconds: 55)) {
             return KeyEventResult.handled;
           }
           _lastArrowAt = now;
@@ -13963,6 +14230,14 @@ class _HomePageState extends State<HomePage> {
         canPop: false,
         onPopInvokedWithResult: (didPop, _) {
           if (didPop) return;
+          // Escada do Voltar: fileira distante -> menu/topo primeiro;
+          // só no menu o Voltar 2x sai do app.
+          if (_zone > 0) {
+            _exitArmedAt = null;
+            if (_showExitHint) setState(() => _showExitHint = false);
+            _focusMenu(_menuIdx);
+            return;
+          }
           final now = DateTime.now();
           if (_exitArmedAt != null &&
               now.difference(_exitArmedAt!) <= const Duration(seconds: 2)) {
@@ -14064,7 +14339,7 @@ class _HomePageState extends State<HomePage> {
                         controller: _scroll,
                         padding: const EdgeInsets.only(bottom: 48),
                         physics: const ClampingScrollPhysics(),
-                        cacheExtent: 100,
+                        cacheExtent: 420,
                         itemCount: _homeRows.length +
                             (_homeRows.isEmpty && hasSources && !loading
                                 ? 1
@@ -14388,7 +14663,10 @@ class _SettingsPageState extends State<SettingsPage> {
           }
         }
         TvNav.report(
-            screen: 'settings', zone: 'opcoes', column: _focusColIdx, element: id);
+            screen: 'settings',
+            zone: 'opcoes',
+            column: _focusColIdx,
+            element: id);
         if (!id.startsWith('bottom-')) _revealSettingsNode(node);
       });
       return node;
@@ -14456,8 +14734,7 @@ class _SettingsPageState extends State<SettingsPage> {
         if (attempt == 19 && _focusRows.isNotEmpty) {
           final r = _focusRowIdx.clamp(0, _focusRows.length - 1);
           final ids = _focusRows[r].$2;
-          final c = (_rowCols[_focusRows[r].$1] ?? 0)
-              .clamp(0, ids.length - 1);
+          final c = (_rowCols[_focusRows[r].$1] ?? 0).clamp(0, ids.length - 1);
           _focusSettingsId(ids[c]);
           return;
         }
@@ -14468,8 +14745,8 @@ class _SettingsPageState extends State<SettingsPage> {
 
   void _restoreSettingsFocus() {
     if (!mounted) return;
-    final id = _lastFocusId ??
-        (_focusRows.isEmpty ? null : _focusRows.first.$2.first);
+    final id =
+        _lastFocusId ?? (_focusRows.isEmpty ? null : _focusRows.first.$2.first);
     if (id != null) _focusSettingsId(id);
   }
 
@@ -14484,8 +14761,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _focusSettingsId(ids[c]);
   }
 
-  bool get _anySettingsFocused =>
-      _focusNodes.values.any((n) => n.hasFocus);
+  bool get _anySettingsFocused => _focusNodes.values.any((n) => n.hasFocus);
 
   // Recebe as teclas mesmo se o foco inicial falhar: o Focus da
   // tela só ouve quando um filho está focado — sem foco, setas e
@@ -14749,8 +15025,7 @@ class _SettingsPageState extends State<SettingsPage> {
     if (_loadingFull) return;
     setState(() {
       _loadingFull = true;
-      _loadFullStatus =
-          'Carregando lista completa… ${AppState.countsLabel}';
+      _loadFullStatus = 'Carregando lista completa… ${AppState.countsLabel}';
     });
     _loadFullTimer?.cancel();
     _loadFullTimer = Timer.periodic(const Duration(milliseconds: 600), (_) {
@@ -14890,8 +15165,8 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       await loadAllEnabledSources(force: force, onlySourceId: s.id);
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('${s.name} carregada • ${AppState.countsLabel}')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text('${s.name} carregada • ${AppState.countsLabel}')));
         setState(() {});
       }
     } catch (e) {
@@ -14933,9 +15208,8 @@ class _SettingsPageState extends State<SettingsPage> {
         final type = form['type'] ?? 'm3u';
         final src = Source(
           id: newId(),
-          name: (form['name'] ?? '').isEmpty
-              ? 'Lista do celular'
-              : form['name']!,
+          name:
+              (form['name'] ?? '').isEmpty ? 'Lista do celular' : form['name']!,
           type: type,
           url: form['url'] ?? '',
           server: form['server'] ?? '',
@@ -14982,40 +15256,39 @@ class _SettingsPageState extends State<SettingsPage> {
     });
   }
 
-
   @override
   Widget build(BuildContext context) {
     Theme.of(context); // redesenha ao trocar claro/escuro
     _focusRows = const [];
     final bottomBar = ColoredBox(
-        color: opaqueBg,
-        child: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(24, 8, 24, 14),
-            child: Row(
-              children: [
-                OutlinedButton.icon(
-                  focusNode: _node('bottom-back'),
-                  onPressed: () => Navigator.maybePop(context),
-                  icon: const Icon(Icons.arrow_back),
-                  label: const Text('Voltar'),
-                ),
-                const Spacer(),
-                FilledButton.icon(
-                  focusNode: _node('bottom-save'),
-                  onPressed: _savePlayerSettings,
-                  icon: const Icon(Icons.save),
-                  label: const Text('Salvar alterações'),
-                ),
-              ],
-            ),
+      color: opaqueBg,
+      child: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 8, 24, 14),
+          child: Row(
+            children: [
+              OutlinedButton.icon(
+                focusNode: _node('bottom-back'),
+                onPressed: () => Navigator.maybePop(context),
+                icon: const Icon(Icons.arrow_back),
+                label: const Text('Voltar'),
+              ),
+              const Spacer(),
+              FilledButton.icon(
+                focusNode: _node('bottom-save'),
+                onPressed: _savePlayerSettings,
+                icon: const Icon(Icons.save),
+                label: const Text('Salvar alterações'),
+              ),
+            ],
           ),
         ),
-      );
+      ),
+    );
     final body = SingleChildScrollView(
-        controller: _settingsScroll,
-        padding: const EdgeInsets.all(24),
-        child: Column(
+      controller: _settingsScroll,
+      padding: const EdgeInsets.all(24),
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const Text(
@@ -15023,47 +15296,57 @@ class _SettingsPageState extends State<SettingsPage> {
             style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 8),
-          _registered('diag', const ['diag'], VisibleFocus(child: SwitchListTile(
-            focusNode: _node('diag'),
-            autofocus: widget.initialAction == null,
-            secondary: const Icon(Icons.bug_report_outlined),
-            title: const Text('Diagnóstico do controle'),
-            subtitle: Text(
-              'Mostra tela, zona, coluna, última tecla e item focado '
-              'para validar o D-pad no Fire Stick.',
-              
-            ),
-            value: prefs.getBool('tv_nav_debug') ?? false,
-            onChanged: (v) => setState(() {
-              prefs.setBool('tv_nav_debug', v);
-              TvNav.refreshDebug();
-            }),
-          ))),
-          _registered('sound', const ['sound'], VisibleFocus(child: SwitchListTile(
-            focusNode: _node('sound'),
-            secondary: const Icon(Icons.volume_up),
-            title: const Text('Som ao navegar'),
-            subtitle: Text(
-              'Clique discreto ao mover o foco com o controle.',
-              
-            ),
-            value: prefs.getBool('nav_sound') ?? true,
-            onChanged: (v) => setState(() {
-              prefs.setBool('nav_sound', v);
-              if (v) navClick();
-            }),
-          ))),
-          _registered('update-info', const ['update-info'], VisibleFocus(child: ListTile(
-            focusNode: _node('update-info'),
-            onTap: () {},
-            leading: const Icon(Icons.system_update),
-            title: Text('Atualização do aplicativo'),
-            subtitle: Text(
-              'O repositório é privado: nova versão entra pelo APK '
-              'baixado no celular e enviado ao Fire Stick, instalando '
-              'por cima sem perder conta, lista nem progresso.',
-            ),
-          ))),
+          _registered(
+              'diag',
+              const ['diag'],
+              VisibleFocus(
+                  child: SwitchListTile(
+                focusNode: _node('diag'),
+                autofocus: widget.initialAction == null,
+                secondary: const Icon(Icons.bug_report_outlined),
+                title: const Text('Diagnóstico do controle'),
+                subtitle: Text(
+                  'Mostra tela, zona, coluna, última tecla e item focado '
+                  'para validar o D-pad no Fire Stick.',
+                ),
+                value: prefs.getBool('tv_nav_debug') ?? false,
+                onChanged: (v) => setState(() {
+                  prefs.setBool('tv_nav_debug', v);
+                  TvNav.refreshDebug();
+                }),
+              ))),
+          _registered(
+              'sound',
+              const ['sound'],
+              VisibleFocus(
+                  child: SwitchListTile(
+                focusNode: _node('sound'),
+                secondary: const Icon(Icons.volume_up),
+                title: const Text('Som ao navegar'),
+                subtitle: Text(
+                  'Clique discreto ao mover o foco com o controle.',
+                ),
+                value: prefs.getBool('nav_sound') ?? true,
+                onChanged: (v) => setState(() {
+                  prefs.setBool('nav_sound', v);
+                  if (v) navClick();
+                }),
+              ))),
+          _registered(
+              'update-info',
+              const ['update-info'],
+              VisibleFocus(
+                  child: ListTile(
+                focusNode: _node('update-info'),
+                onTap: () {},
+                leading: const Icon(Icons.system_update),
+                title: Text('Atualização do aplicativo'),
+                subtitle: Text(
+                  'O repositório é privado: nova versão entra pelo APK '
+                  'baixado no celular e enviado ao Fire Stick, instalando '
+                  'por cima sem perder conta, lista nem progresso.',
+                ),
+              ))),
           const Divider(height: 48),
           const Text(
             'Player e fluxo',
@@ -15089,19 +15372,22 @@ class _SettingsPageState extends State<SettingsPage> {
             _draftFormat,
             (v) => _draftFormat = v,
           ),
-          _registered('auto-catalog', const ['auto-catalog'], VisibleFocus(child: SwitchListTile(
-            focusNode: _node('auto-catalog'),
-            secondary: const Icon(Icons.sync),
-            title: const Text('Atualização automática do catálogo e EPG'),
-            subtitle: Text(
-              'Catálogo completo salvo abre na hora; conteúdo novo '
-              'do provedor é conferido atrás e entra sozinho, sem '
-              'zerar a tela. Desligado: abre só o catálogo salvo.',
-              
-            ),
-            value: _draftAutoCatalog,
-            onChanged: (v) => setState(() => _draftAutoCatalog = v),
-          ))),
+          _registered(
+              'auto-catalog',
+              const ['auto-catalog'],
+              VisibleFocus(
+                  child: SwitchListTile(
+                focusNode: _node('auto-catalog'),
+                secondary: const Icon(Icons.sync),
+                title: const Text('Atualização automática do catálogo e EPG'),
+                subtitle: Text(
+                  'Catálogo completo salvo abre na hora; conteúdo novo '
+                  'do provedor é conferido atrás e entra sozinho, sem '
+                  'zerar a tela. Desligado: abre só o catálogo salvo.',
+                ),
+                value: _draftAutoCatalog,
+                onChanged: (v) => setState(() => _draftAutoCatalog = v),
+              ))),
           _choiceRow(
             'epg',
             'Grade de TV (EPG)',
@@ -15140,51 +15426,61 @@ class _SettingsPageState extends State<SettingsPage> {
             '$_draftBufferMb',
             (v) => _draftBufferMb = int.parse(v),
           ),
-          _registered('audio-hw', const ['audio-hw'], VisibleFocus(child: SwitchListTile(
-            focusNode: _node('audio-hw'),
-            secondary: const Icon(Icons.speaker),
-            title: const Text('Áudio acelerado por hardware (OpenSL ES)'),
-            subtitle: Text(
-              'Desligado usa a saída de áudio padrão do Android.',
-              
-            ),
-            value: _draftAudioHw,
-            onChanged: (v) => setState(() => _draftAudioHw = v),
-          ))),
-          _registered('pixel-gl', const ['pixel-gl'], VisibleFocus(child: SwitchListTile(
-            focusNode: _node('pixel-gl'),
-            secondary: const Icon(Icons.brightness_6),
-            title: const Text('Formato de pixel OpenGL'),
-            subtitle: Text(
-              'Só ligue se a imagem sair com cores erradas. '
-              'Desligado é o padrão seguro.',
-              
-            ),
-            value: _draftPixelGl,
-            onChanged: (v) => setState(() => _draftPixelGl = v),
-          ))),
+          _registered(
+              'audio-hw',
+              const ['audio-hw'],
+              VisibleFocus(
+                  child: SwitchListTile(
+                focusNode: _node('audio-hw'),
+                secondary: const Icon(Icons.speaker),
+                title: const Text('Áudio acelerado por hardware (OpenSL ES)'),
+                subtitle: Text(
+                  'Desligado usa a saída de áudio padrão do Android.',
+                ),
+                value: _draftAudioHw,
+                onChanged: (v) => setState(() => _draftAudioHw = v),
+              ))),
+          _registered(
+              'pixel-gl',
+              const ['pixel-gl'],
+              VisibleFocus(
+                  child: SwitchListTile(
+                focusNode: _node('pixel-gl'),
+                secondary: const Icon(Icons.brightness_6),
+                title: const Text('Formato de pixel OpenGL'),
+                subtitle: Text(
+                  'Só ligue se a imagem sair com cores erradas. '
+                  'Desligado é o padrão seguro.',
+                ),
+                value: _draftPixelGl,
+                onChanged: (v) => setState(() => _draftPixelGl = v),
+              ))),
           const Divider(height: 48),
           const Text(
             'Lista',
             style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 8),
-          _registered('load-full', const ['load-full'], VisibleFocus(child: ListTile(
-            focusNode: _node('load-full'),
-            onTap: _loadFullNow,
-            leading: const Icon(Icons.cloud_download_outlined),
-            title: Text(AppState.catalogComplete
-                ? 'Recarregar lista completa agora'
-                : 'Carregar lista completa agora'),
-            subtitle: Text(
-              _loadFullStatus.isNotEmpty
-                  ? _loadFullStatus
-                  : '${AppState.catalogStatusLabel}\n'
-                      'Força baixar a lista inteira já e salvar o '
-                      'catálogo completo no aparelho. Se já estiver '
-                      'baixando, aproveita o mesmo download.',
-            ),
-          ))),
+          _registered(
+              'load-full',
+              const ['load-full'],
+              VisibleFocus(
+                  child: ListTile(
+                focusNode: _node('load-full'),
+                onTap: _loadFullNow,
+                leading: const Icon(Icons.cloud_download_outlined),
+                title: Text(AppState.catalogComplete
+                    ? 'Recarregar lista completa agora'
+                    : 'Carregar lista completa agora'),
+                subtitle: Text(
+                  _loadFullStatus.isNotEmpty
+                      ? _loadFullStatus
+                      : '${AppState.catalogStatusLabel}\n'
+                          'Força baixar a lista inteira já e salvar o '
+                          'catálogo completo no aparelho. Se já estiver '
+                          'baixando, aproveita o mesmo download.',
+                ),
+              ))),
           ...[
             const Divider(height: 48),
             const Text(
@@ -15194,9 +15490,9 @@ class _SettingsPageState extends State<SettingsPage> {
             const SizedBox(height: 8),
             Text(
               'Adicione várias listas e use todas ao mesmo tempo: '
-                  'o conteúdo de todas as listas ativas aparece junto '
-                  'no catálogo. Link e credenciais nunca aparecem na '
-                  'tela depois de salvar.',
+              'o conteúdo de todas as listas ativas aparece junto '
+              'no catálogo. Link e credenciais nunca aparecem na '
+              'tela depois de salvar.',
               style: TextStyle(color: muted, height: 1.4),
             ),
             const SizedBox(height: 14),
@@ -15204,29 +15500,29 @@ class _SettingsPageState extends State<SettingsPage> {
                 'add-list',
                 const ['add-m3u', 'add-xtream', 'add-qr'],
                 Wrap(
-              spacing: 12,
-              runSpacing: 12,
-              children: [
-                FilledButton.icon(
-                  focusNode: _node('add-m3u'),
-                  onPressed: () => _addM3u(),
-                  icon: const Icon(Icons.playlist_add),
-                  label: const Text('Adicionar lista M3U'),
-                ),
-                FilledButton.icon(
-                  focusNode: _node('add-xtream'),
-                  onPressed: () => _addXtream(),
-                  icon: const Icon(Icons.key),
-                  label: const Text('Adicionar Xtream Codes'),
-                ),
-                FilledButton.icon(
-                  focusNode: _node('add-qr'),
-                  onPressed: _startQr,
-                  icon: const Icon(Icons.qr_code),
-                  label: const Text('Cadastrar pelo celular (QR)'),
-                ),
-              ],
-            )),
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: [
+                    FilledButton.icon(
+                      focusNode: _node('add-m3u'),
+                      onPressed: () => _addM3u(),
+                      icon: const Icon(Icons.playlist_add),
+                      label: const Text('Adicionar lista M3U'),
+                    ),
+                    FilledButton.icon(
+                      focusNode: _node('add-xtream'),
+                      onPressed: () => _addXtream(),
+                      icon: const Icon(Icons.key),
+                      label: const Text('Adicionar Xtream Codes'),
+                    ),
+                    FilledButton.icon(
+                      focusNode: _node('add-qr'),
+                      onPressed: _startQr,
+                      icon: const Icon(Icons.qr_code),
+                      label: const Text('Cadastrar pelo celular (QR)'),
+                    ),
+                  ],
+                )),
             const SizedBox(height: 8),
             if (sources.isEmpty)
               const Padding(
@@ -15235,74 +15531,75 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             for (final s in sources)
               _registered(
-                'source-${s.id}',
-                [
-                  'source-toggle-${s.id}',
-                  'source-update-${s.id}',
-                  'source-edit-${s.id}',
-                  'source-delete-${s.id}',
-                ],
-                VisibleFocus(child: ListTile(
-                leading: Icon(s.type == 'xtream' ? Icons.key : Icons.link),
-                title: Text(s.name),
-                // Nunca mostrar servidor, usuário ou link na tela:
-                // o link da lista carrega as credenciais.
-                subtitle: Text(
-                  '${s.enabled ? 'Ativa no catálogo' : 'Desativada'} • '
-                  '${s.type == 'xtream' ? 'Xtream Codes • credenciais ocultas' : 'Lista M3U • link oculto'}',
-                ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextButton(
-                      focusNode: _node('source-toggle-${s.id}'),
-                      onPressed: () => _toggleSource(s, !s.enabled),
-                      child: Text(s.enabled ? 'Desativar' : 'Ativar'),
-                    ),
-                    TextButton(
-                      focusNode: _node('source-update-${s.id}'),
-                      onPressed: () => _activate(s, force: true),
-                      child: const Text('Atualizar'),
-                    ),
-                    TextButton(
-                      focusNode: _node('source-edit-${s.id}'),
-                      onPressed: () =>
-                          s.type == 'xtream' ? _addXtream(s) : _addM3u(s),
-                      child: const Text('Editar'),
-                    ),
-                    TextButton(
-                      focusNode: _node('source-delete-${s.id}'),
-                      onPressed: () async {
-                        if (await confirm(
-                          context,
-                          'Apagar lista',
-                          'Apagar "${s.name}"?',
-                        )) {
-                          await setSourcePassword(s, '');
-                          prefs.remove('cache_${s.id}');
-                          prefs.remove('cache2_${s.id}');
-                          await clearFullCatalogCaches(sourceId: s.id);
-                          setState(() {
-                            sources.remove(s);
-                            saveSources(sources);
-                          });
-                          AppState.sourceItems.remove(s.id);
-                          AppState.sourceComplete.remove(s.id);
-                          try {
-                            await loadAllEnabledSources();
-                          } catch (_) {}
-                          if (mounted) setState(() {});
-                        }
-                        _restoreSettingsFocus();
-                      },
-                      child: const Text(
-                        'Apagar',
-                        style: TextStyle(color: Colors.redAccent),
-                      ),
-                    ),
+                  'source-${s.id}',
+                  [
+                    'source-toggle-${s.id}',
+                    'source-update-${s.id}',
+                    'source-edit-${s.id}',
+                    'source-delete-${s.id}',
                   ],
-                ),
-              ))),
+                  VisibleFocus(
+                      child: ListTile(
+                    leading: Icon(s.type == 'xtream' ? Icons.key : Icons.link),
+                    title: Text(s.name),
+                    // Nunca mostrar servidor, usuário ou link na tela:
+                    // o link da lista carrega as credenciais.
+                    subtitle: Text(
+                      '${s.enabled ? 'Ativa no catálogo' : 'Desativada'} • '
+                      '${s.type == 'xtream' ? 'Xtream Codes • credenciais ocultas' : 'Lista M3U • link oculto'}',
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        TextButton(
+                          focusNode: _node('source-toggle-${s.id}'),
+                          onPressed: () => _toggleSource(s, !s.enabled),
+                          child: Text(s.enabled ? 'Desativar' : 'Ativar'),
+                        ),
+                        TextButton(
+                          focusNode: _node('source-update-${s.id}'),
+                          onPressed: () => _activate(s, force: true),
+                          child: const Text('Atualizar'),
+                        ),
+                        TextButton(
+                          focusNode: _node('source-edit-${s.id}'),
+                          onPressed: () =>
+                              s.type == 'xtream' ? _addXtream(s) : _addM3u(s),
+                          child: const Text('Editar'),
+                        ),
+                        TextButton(
+                          focusNode: _node('source-delete-${s.id}'),
+                          onPressed: () async {
+                            if (await confirm(
+                              context,
+                              'Apagar lista',
+                              'Apagar "${s.name}"?',
+                            )) {
+                              await setSourcePassword(s, '');
+                              prefs.remove('cache_${s.id}');
+                              prefs.remove('cache2_${s.id}');
+                              await clearFullCatalogCaches(sourceId: s.id);
+                              setState(() {
+                                sources.remove(s);
+                                saveSources(sources);
+                              });
+                              AppState.sourceItems.remove(s.id);
+                              AppState.sourceComplete.remove(s.id);
+                              try {
+                                await loadAllEnabledSources();
+                              } catch (_) {}
+                              if (mounted) setState(() {});
+                            }
+                            _restoreSettingsFocus();
+                          },
+                          child: const Text(
+                            'Apagar',
+                            style: TextStyle(color: Colors.redAccent),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ))),
             if (qrUrl.isNotEmpty) ...[
               const SizedBox(height: 20),
               Row(
@@ -15342,149 +15639,168 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ],
           const SizedBox(height: 12),
-          _registered('api-keys', const ['api-tmdb', 'api-omdb', 'api-delete', 'api-clear-cache'], Wrap(
-            spacing: 12,
-            runSpacing: 12,
-            children: [
-              FilledButton.icon(
-                focusNode: _node('api-tmdb'),
-                onPressed: () => _editApiKey('Chave TMDB', 'tmdb_api_key'),
-                icon: const Icon(Icons.key),
-                label: Text(
-                  tmdbKeySet
-                      ? 'Chave TMDB salva ✓ (trocar)'
-                      : 'Colar chave TMDB',
-                ),
-              ),
-              FilledButton.icon(
-                focusNode: _node('api-omdb'),
-                onPressed: () => _editApiKey('Chave OMDb', 'omdb_api_key'),
-                icon: const Icon(Icons.key),
-                label: Text(
-                  omdbKeySet
-                      ? 'Chave OMDb salva ✓ (trocar)'
-                      : 'Colar chave OMDb',
-                ),
-              ),
-              OutlinedButton.icon(
-                focusNode: _node('api-delete'),
-                onPressed: () async {
-                  if (await confirm(
-                    context,
-                    'Apagar chaves',
-                    'Apagar as chaves TMDB e OMDb salvas neste aparelho?',
-                  )) {
-                    await setApiKey('tmdb_api_key', '');
-                    await setApiKey('omdb_api_key', '');
-                    await _loadKeyStatus();
-                  }
-                  _restoreSettingsFocus();
-                },
-                icon: const Icon(Icons.key_off),
-                label: const Text('Apagar chaves'),
-              ),
-              OutlinedButton.icon(
-                focusNode: _node('api-clear-cache'),
-                onPressed: () {
-                  MetadataCache.clear();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Cache TMDB/avaliações limpo'),
+          _registered(
+              'api-keys',
+              const ['api-tmdb', 'api-omdb', 'api-delete', 'api-clear-cache'],
+              Wrap(
+                spacing: 12,
+                runSpacing: 12,
+                children: [
+                  FilledButton.icon(
+                    focusNode: _node('api-tmdb'),
+                    onPressed: () => _editApiKey('Chave TMDB', 'tmdb_api_key'),
+                    icon: const Icon(Icons.key),
+                    label: Text(
+                      tmdbKeySet
+                          ? 'Chave TMDB salva ✓ (trocar)'
+                          : 'Colar chave TMDB',
                     ),
-                  );
-                },
-                icon: const Icon(Icons.cleaning_services),
-                label: const Text('Limpar cache TMDB/avaliações'),
-              ),
-            ],
-          )),
+                  ),
+                  FilledButton.icon(
+                    focusNode: _node('api-omdb'),
+                    onPressed: () => _editApiKey('Chave OMDb', 'omdb_api_key'),
+                    icon: const Icon(Icons.key),
+                    label: Text(
+                      omdbKeySet
+                          ? 'Chave OMDb salva ✓ (trocar)'
+                          : 'Colar chave OMDb',
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    focusNode: _node('api-delete'),
+                    onPressed: () async {
+                      if (await confirm(
+                        context,
+                        'Apagar chaves',
+                        'Apagar as chaves TMDB e OMDb salvas neste aparelho?',
+                      )) {
+                        await setApiKey('tmdb_api_key', '');
+                        await setApiKey('omdb_api_key', '');
+                        await _loadKeyStatus();
+                      }
+                      _restoreSettingsFocus();
+                    },
+                    icon: const Icon(Icons.key_off),
+                    label: const Text('Apagar chaves'),
+                  ),
+                  OutlinedButton.icon(
+                    focusNode: _node('api-clear-cache'),
+                    onPressed: () {
+                      MetadataCache.clear();
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Cache TMDB/avaliações limpo'),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.cleaning_services),
+                    label: const Text('Limpar cache TMDB/avaliações'),
+                  ),
+                ],
+              )),
           const Divider(height: 48),
           const Text(
             'Perfis',
             style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600),
           ),
-          _registered('profiles', const ['profiles'], VisibleFocus(child: ListTile(
-            focusNode: _node('profiles'),
-            leading: const Icon(Icons.switch_account),
-            title: const Text('Trocar perfil / gerenciar perfis'),
-            onTap: () async {
-              await Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const ProfilesPage()),
-              );
-              _restoreSettingsFocus();
-            },
-          ))),
-          _registered('remember-profile', const ['remember-profile'], VisibleFocus(child: SwitchListTile(
-            focusNode: _node('remember-profile'),
-            secondary: const Icon(Icons.login),
-            title: const Text('Entrar direto no último perfil'),
-            subtitle: Text(
-              'Ligado: abre já no último perfil (a troca continua no '
-              'Configurações > Trocar perfil). Desligado: pergunta '
-              '"Quem está assistindo?" ao abrir.',
-              
-            ),
-            value: AppState.rememberLastProfile,
-            onChanged: (v) => setState(() {
-              AppState.rememberLastProfile = v;
-            }),
-          ))),
-          _registered('clear-history', const ['clear-history'], VisibleFocus(child: ListTile(
-            focusNode: _node('clear-history'),
-            leading: const Icon(Icons.history),
-            title: const Text('Apagar histórico do Continuar assistindo'),
-            subtitle: Text(
-              'Remove todos os itens e o progresso deste perfil. '
-              'Um item só: segure OK sobre ele na Home.',
-              
-            ),
-            onTap: () async {
-              if (await confirm(
-                context,
-                'Apagar histórico',
-                'Apagar todo o Continuar assistindo deste perfil?',
-              )) {
-                AppState.clearHistory();
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content:
-                          Text('Histórico do Continuar assistindo apagado'),
-                    ),
+          _registered(
+              'profiles',
+              const ['profiles'],
+              VisibleFocus(
+                  child: ListTile(
+                focusNode: _node('profiles'),
+                leading: const Icon(Icons.switch_account),
+                title: const Text('Trocar perfil / gerenciar perfis'),
+                onTap: () async {
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const ProfilesPage()),
                   );
-                }
-              }
-              _restoreSettingsFocus();
-            },
-          ))),
-          _registered('clear-cache-history', const ['clear-cache-history'], VisibleFocus(child: ListTile(
-            focusNode: _node('clear-cache-history'),
-            leading: const Icon(Icons.cleaning_services),
-            title: const Text('Limpar cache e histórico deste perfil'),
-            onTap: () async {
-              if (await confirm(
-                context,
-                'Limpar',
-                'Limpar cache das listas e histórico do perfil atual?',
-              )) {
-                for (final s in sources) {
-                  prefs.remove('cache_${s.id}');
-                  prefs.remove('cache2_${s.id}');
-                  await clearFullCatalogCaches(sourceId: s.id);
-                }
-                AppState.clearHistory(); // memória + disco (antes só o disco)
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Cache e histórico limpos')),
-                  );
-                }
-              }
-              _restoreSettingsFocus();
-            },
-          ))),
+                  _restoreSettingsFocus();
+                },
+              ))),
+          _registered(
+              'remember-profile',
+              const ['remember-profile'],
+              VisibleFocus(
+                  child: SwitchListTile(
+                focusNode: _node('remember-profile'),
+                secondary: const Icon(Icons.login),
+                title: const Text('Entrar direto no último perfil'),
+                subtitle: Text(
+                  'Ligado: abre já no último perfil (a troca continua no '
+                  'Configurações > Trocar perfil). Desligado: pergunta '
+                  '"Quem está assistindo?" ao abrir.',
+                ),
+                value: AppState.rememberLastProfile,
+                onChanged: (v) => setState(() {
+                  AppState.rememberLastProfile = v;
+                }),
+              ))),
+          _registered(
+              'clear-history',
+              const ['clear-history'],
+              VisibleFocus(
+                  child: ListTile(
+                focusNode: _node('clear-history'),
+                leading: const Icon(Icons.history),
+                title: const Text('Apagar histórico do Continuar assistindo'),
+                subtitle: Text(
+                  'Remove todos os itens e o progresso deste perfil. '
+                  'Um item só: segure OK sobre ele na Home.',
+                ),
+                onTap: () async {
+                  if (await confirm(
+                    context,
+                    'Apagar histórico',
+                    'Apagar todo o Continuar assistindo deste perfil?',
+                  )) {
+                    AppState.clearHistory();
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content:
+                              Text('Histórico do Continuar assistindo apagado'),
+                        ),
+                      );
+                    }
+                  }
+                  _restoreSettingsFocus();
+                },
+              ))),
+          _registered(
+              'clear-cache-history',
+              const ['clear-cache-history'],
+              VisibleFocus(
+                  child: ListTile(
+                focusNode: _node('clear-cache-history'),
+                leading: const Icon(Icons.cleaning_services),
+                title: const Text('Limpar cache e histórico deste perfil'),
+                onTap: () async {
+                  if (await confirm(
+                    context,
+                    'Limpar',
+                    'Limpar cache das listas e histórico do perfil atual?',
+                  )) {
+                    for (final s in sources) {
+                      prefs.remove('cache_${s.id}');
+                      prefs.remove('cache2_${s.id}');
+                      await clearFullCatalogCaches(sourceId: s.id);
+                    }
+                    AppState
+                        .clearHistory(); // memória + disco (antes só o disco)
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                            content: Text('Cache e histórico limpos')),
+                      );
+                    }
+                  }
+                  _restoreSettingsFocus();
+                },
+              ))),
         ],
-        ),
+      ),
     );
     _focusRows = [
       ..._focusRows,
@@ -15530,8 +15846,7 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
       chipTheme: ChipThemeData(
         labelStyle: TextStyle(fontSize: 16, color: fg),
-        secondaryLabelStyle:
-            const TextStyle(fontSize: 16, color: Colors.white),
+        secondaryLabelStyle: const TextStyle(fontSize: 16, color: Colors.white),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         backgroundColor: panel,
         selectedColor: darkButton,
@@ -15549,12 +15864,12 @@ class _SettingsPageState extends State<SettingsPage> {
       child: Theme(
         data: settingsTheme,
         child: Scaffold(
-        backgroundColor: opaqueBg,
-        appBar: AppBar(
           backgroundColor: opaqueBg,
-          automaticallyImplyLeading: false,
-          title: const Text('Configurações'),
-        ),
+          appBar: AppBar(
+            backgroundColor: opaqueBg,
+            automaticallyImplyLeading: false,
+            title: const Text('Configurações'),
+          ),
           bottomNavigationBar: bottomBar,
           body: body,
         ),
@@ -15650,8 +15965,8 @@ class _OnboardingPageState extends State<OnboardingPage> {
                 _hasProfile
                     ? '✓ Perfil: ${profiles.map((e) => e.name).join(', ')}'
                     : '1. Seu perfil',
-                style: const TextStyle(
-                    fontSize: 20, fontWeight: FontWeight.w600),
+                style:
+                    const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
               ),
               const SizedBox(height: 10),
               Wrap(spacing: 12, runSpacing: 12, children: [
@@ -15668,8 +15983,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                     onPressed: () async {
                       await Navigator.push(
                         context,
-                        MaterialPageRoute(
-                            builder: (_) => const ProfilesPage()),
+                        MaterialPageRoute(builder: (_) => const ProfilesPage()),
                       );
                       if (mounted) {
                         setState(() => profiles = loadProfiles());
@@ -15685,8 +15999,8 @@ class _OnboardingPageState extends State<OnboardingPage> {
                     ? '✓ Listas ativas: '
                         '${sources.where((e) => e.enabled).map((e) => e.name).join(', ')}'
                     : '2. Suas listas',
-                style: const TextStyle(
-                    fontSize: 20, fontWeight: FontWeight.w600),
+                style:
+                    const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
               ),
               const SizedBox(height: 10),
               Wrap(spacing: 12, runSpacing: 12, children: [
@@ -15804,7 +16118,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // Fire TV Lite: cache de imagens bem enxuto (cards menores e
   // decode limitado; Hero/detalhes no máximo 960x540).
-  PaintingBinding.instance.imageCache.maximumSize = 48;
+  PaintingBinding.instance.imageCache.maximumSize = 72;
   PaintingBinding.instance.imageCache.maximumSizeBytes = 12 << 20;
   MediaKit.ensureInitialized();
   // Erro inesperado de UI/imagem não fecha o app no Fire Stick:
@@ -15828,7 +16142,7 @@ Future<void> main() async {
   prefs = await SharedPreferences.getInstance();
   _initStabilityMode();
   if (stabilitySafeMode) {
-    PaintingBinding.instance.imageCache.maximumSize = 24;
+    PaintingBinding.instance.imageCache.maximumSize = 36;
     PaintingBinding.instance.imageCache.maximumSizeBytes = 8 << 20;
   }
   // tema único clean: apaga escolha antiga de tema, se existir
@@ -16039,14 +16353,15 @@ Future<void> main() async {
                     : Colors.transparent,
               ),
               foregroundColor: WidgetStateProperty.resolveWith(
-                (states) =>
-                    states.contains(WidgetState.focused)
-                        ? const Color(0xFF090B10)
-                        : fg,
+                (states) => states.contains(WidgetState.focused)
+                    ? const Color(0xFF090B10)
+                    : fg,
               ),
               side: WidgetStateProperty.resolveWith(
                 (states) => BorderSide(
-                  color: states.contains(WidgetState.focused) ? Colors.white : muted,
+                  color: states.contains(WidgetState.focused)
+                      ? Colors.white
+                      : muted,
                   width: states.contains(WidgetState.focused) ? 4 : 1,
                 ),
               ),
@@ -16067,10 +16382,9 @@ Future<void> main() async {
                     states.contains(WidgetState.focused) ? Colors.white : glass,
               ),
               foregroundColor: WidgetStateProperty.resolveWith(
-                (states) =>
-                    states.contains(WidgetState.focused)
-                        ? const Color(0xFF090B10)
-                        : fg,
+                (states) => states.contains(WidgetState.focused)
+                    ? const Color(0xFF090B10)
+                    : fg,
               ),
             ),
           ),
@@ -16081,10 +16395,9 @@ Future<void> main() async {
                     states.contains(WidgetState.focused) ? Colors.white : glass,
               ),
               foregroundColor: WidgetStateProperty.resolveWith(
-                (states) =>
-                    states.contains(WidgetState.focused)
-                        ? const Color(0xFF090B10)
-                        : fg,
+                (states) => states.contains(WidgetState.focused)
+                    ? const Color(0xFF090B10)
+                    : fg,
               ),
             ),
           ),
