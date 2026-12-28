@@ -11495,9 +11495,7 @@ class _TopMenuItemState extends State<_TopMenuItem> {
             widget.onFocus?.call();
           }
         },
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
-          curve: Curves.easeOutCubic,
+        child: Container(
           height: 36,
           padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
@@ -13775,7 +13773,7 @@ class _HomePageState extends State<HomePage> {
     final rc = _rowScroll(title);
     if (!rc.hasClients) return;
     final step = (horizontal ? horizontalCardWidth : posterCardWidth) + 12.0;
-    final viewW = MediaQuery.of(context).size.width;
+    final viewW = MediaQuery.of(context).size.width - 216; // menu fixo
     final left = (tvSafeX - 6) + c * step;
     var target = rc.offset;
     if (left < target + 34) target = left - 34;
@@ -13787,9 +13785,7 @@ class _HomePageState extends State<HomePage> {
 
   void _focusMenu(int i) {
     TvNav.report(screen: 'home', zone: 'header', column: i);
-    final wasContent = _zone != 0;
-    _zone = 0;
-    if (wasContent && mounted) setState(() {}); // menu lateral expande
+    _zone = 0; // menu de largura fixa: nada de rebuild/relayout
     _menuIdx = i.clamp(0, _menuNodes.length - 1);
     if (_scroll.hasClients && _scroll.offset > 0) _scroll.jumpTo(0);
     final token = ++_focusToken;
@@ -13803,7 +13799,6 @@ class _HomePageState extends State<HomePage> {
     final token = ++_focusToken;
     _heroNode.requestFocus();
     _requestFocus(_heroNode, token);
-    if (mounted) setState(() {});
   }
 
   // Um toque = um item. Sem lock, sem animação empilhada e sem
@@ -13849,6 +13844,21 @@ class _HomePageState extends State<HomePage> {
   KeyEventResult _handleArrow(LogicalKeyboardKey k) {
     TvNav.report(screen: 'home', key: k);
     _syncFromRealFocus();
+    final anyFocus = _heroNode.hasFocus ||
+        _menuNodes.any((n) => n.hasFocus) ||
+        _cardNodes.values.any((n) => n.hasFocus);
+    if (!anyFocus) {
+      // Foco caiu (rebuild/rolagem): a primeira seta recoloca o
+      // foco onde a matriz estava, em vez de nao responder.
+      if (_zone == -1 && _featuredItem != null) {
+        _focusHero();
+      } else if (_zone == 0 || _homeRows.isEmpty) {
+        _focusMenu(_menuIdx);
+      } else {
+        _focusRow((_zone - 1).clamp(0, _homeRows.length - 1), _colIdx);
+      }
+      return KeyEventResult.handled;
+    }
     if (topRouteIsPlayer.value ||
         !(ModalRoute.of(context)?.isCurrent ?? false)) {
       return KeyEventResult.handled;
@@ -13871,7 +13881,9 @@ class _HomePageState extends State<HomePage> {
       // conteudo (banner ou fileira do item), esquerda fica.
       if (up) _focusMenu(_menuIdx - 1);
       if (down) _focusMenu(_menuIdx + 1);
-      if (right && _homeRows.isNotEmpty) {
+      if (right && _menuIdx >= 4) {
+        _menuSelect(TopMenu.items[_menuIdx].$1);
+      } else if (right && _homeRows.isNotEmpty) {
         if (_featuredItem != null && _menuIdx == 0) {
           _focusHero();
         } else {
@@ -13925,9 +13937,7 @@ class _HomePageState extends State<HomePage> {
     final horizontal = rowData.horizontal;
     if (list.isEmpty) return;
     final c = (col ?? _rowRemembered[title] ?? 0).clamp(0, rowData.cols - 1);
-    final wasMenu = _zone <= 0;
-    _zone = 1 + rowIdx;
-    if (wasMenu && mounted) setState(() {}); // menu lateral recolhe
+    _zone = 1 + rowIdx; // menu fixo: sem recolher, sem rebuild
     _colIdx = c;
     _lastRowTitle = title;
     _rowRemembered[title] = c;
@@ -14215,7 +14225,7 @@ class _HomePageState extends State<HomePage> {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
       child: FocusBox(
-        scaleOnFocus: true,
+        scaleOnFocus: false,
         focusNode: _cardNode(r.id, i),
         ensureVisibleOnFocus: false,
         onFocus: () =>
@@ -14326,7 +14336,7 @@ class _HomePageState extends State<HomePage> {
                         item: list[i],
                         width: posterCardWidth,
                         horizontal: horizontal,
-                        scaleOnFocus: true,
+                        scaleOnFocus: false,
                         focusNode: _cardNode(title, i),
                         ensureVisibleOnFocus: false,
                         onLongPress: r.id == 'continuar'
@@ -14425,7 +14435,8 @@ class _HomePageState extends State<HomePage> {
             : hasSources
                 ? 'Use o menu acima para Séries, Filmes e Ao vivo, separados por categoria.'
                 : 'Adicione uma lista em Configurações para ver filmes e séries aqui.';
-    return Container(
+    return RepaintBoundary(
+        child: Container(
       height: 250,
       margin: const EdgeInsets.fromLTRB(tvSafeX, 10, tvSafeX, 4),
       clipBehavior: Clip.antiAlias,
@@ -14496,7 +14507,6 @@ class _HomePageState extends State<HomePage> {
                       ensureVisibleOnFocus: false,
                       onFocus: () {
                         _zone = -1;
-                        if (mounted) setState(() {});
                       },
                       onTap: () {
                         _originRowId = '';
@@ -14541,94 +14551,101 @@ class _HomePageState extends State<HomePage> {
           ),
         ],
       ),
-    );
+    ));
   }
 
-  // Menu lateral minimalista: recolhido (so icones) no conteudo,
-  // expande com rotulos quando o foco esta nele.
+  // Menu lateral de largura FIXA (216), sem animacao de
+  // expandir/recolher: a animacao relayoutava banner e fileiras
+  // a cada seta e deixava textos fantasmas repetidos na tela
+  // (ghosting no Fire TV Lite). Rotulos sempre visiveis, fundo
+  // opaco, recorte e repintura isolados; o destaque de cada
+  // item redesenha so o item (ListenableBuilder no FocusNode),
+  // nunca a Home inteira.
   Widget _sideMenu() {
-    final expanded = _zone == 0;
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 180),
-      curve: Curves.easeOutCubic,
-      width: expanded ? 216 : 76,
-      color: const Color(0xFF0F1014),
-      padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(left: 8, bottom: 22),
-            child: Row(children: [
-              Image.asset('assets/icon.png',
-                  width: 28,
-                  height: 28,
-                  errorBuilder: (_, __, ___) => const Icon(Icons.movie_outlined,
-                      size: 28, color: Colors.white)),
-              if (expanded) ...[
-                const SizedBox(width: 10),
-                const Text('Cinemax',
-                    style:
-                        TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-              ],
-            ]),
-          ),
-          for (var i = 0; i < TopMenu.items.length; i++)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: InkWell(
-                focusNode: _menuNodes[i],
-                canRequestFocus: true,
-                splashColor: Colors.transparent,
-                highlightColor: Colors.transparent,
-                hoverColor: Colors.transparent,
-                focusColor: Colors.transparent,
-                borderRadius: BorderRadius.circular(10),
-                onTap: () => _menuSelect(TopMenu.items[i].$1),
-                onFocusChange: (v) {
-                  if (v) {
-                    navClick();
-                    _zone = 0;
-                    _menuIdx = i;
-                    if (mounted) setState(() {});
-                  }
-                },
-                child: Container(
-                  height: 46,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  decoration: BoxDecoration(
-                    color: _menuNodes[i].hasFocus
-                        ? Colors.white
-                        : (i == 0
-                            ? Colors.white.withValues(alpha: 0.12)
-                            : Colors.transparent),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Row(children: [
-                    Icon(TopMenu.items[i].$2,
-                        size: 24,
-                        color: _menuNodes[i].hasFocus
-                            ? Colors.black
-                            : Colors.white),
-                    if (expanded) ...[
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Text(TopMenu.items[i].$3,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w600,
-                                color: _menuNodes[i].hasFocus
-                                    ? Colors.black
-                                    : Colors.white)),
-                      ),
-                    ],
-                  ]),
-                ),
+    return RepaintBoundary(
+      child: ClipRect(
+        child: Container(
+          width: 216,
+          color: const Color(0xFF0F1014),
+          padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(left: 8, bottom: 22),
+                child: Row(children: [
+                  Image.asset('assets/icon.png',
+                      width: 28,
+                      height: 28,
+                      errorBuilder: (_, __, ___) => const Icon(
+                          Icons.movie_outlined,
+                          size: 28,
+                          color: Colors.white)),
+                  const SizedBox(width: 10),
+                  const Text('Cinemax',
+                      style:
+                          TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                ]),
               ),
-            ),
-        ],
+              for (var i = 0; i < TopMenu.items.length; i++)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: ListenableBuilder(
+                    listenable: _menuNodes[i],
+                    builder: (_, __) {
+                      final focused = _menuNodes[i].hasFocus;
+                      return InkWell(
+                        focusNode: _menuNodes[i],
+                        canRequestFocus: true,
+                        splashColor: Colors.transparent,
+                        highlightColor: Colors.transparent,
+                        hoverColor: Colors.transparent,
+                        focusColor: Colors.transparent,
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () => _menuSelect(TopMenu.items[i].$1),
+                        onFocusChange: (v) {
+                          if (v) {
+                            navClick();
+                            _zone = 0;
+                            _menuIdx = i;
+                          }
+                        },
+                        child: Container(
+                          height: 46,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          decoration: BoxDecoration(
+                            color: focused
+                                ? Colors.white
+                                : (i == 0
+                                    ? Colors.white.withValues(alpha: 0.12)
+                                    : Colors.transparent),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Row(children: [
+                            Icon(TopMenu.items[i].$2,
+                                size: 24,
+                                color: focused ? Colors.black : Colors.white),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Text(TopMenu.items[i].$3,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w600,
+                                      color: focused
+                                          ? Colors.black
+                                          : Colors.white)),
+                            ),
+                          ]),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -14834,93 +14851,99 @@ class _HomePageState extends State<HomePage> {
               children: [
                 _sideMenu(),
                 Expanded(
-                  child: ColoredBox(
-                    color: const Color(0xFF0F1014),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (_showExitHint)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(
-                                tvSafeX, 8, tvSafeX, 2),
-                            child: Center(
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 16,
-                                  vertical: 7,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: deep,
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: const Text(
-                                  'Aperte Voltar novamente para sair',
-                                  maxLines: 1,
-                                  style: TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w700,
-                                    color: Colors.white,
+                  child: RepaintBoundary(
+                    child: ClipRect(
+                      child: ColoredBox(
+                        color: const Color(0xFF0F1014),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (_showExitHint)
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                    tvSafeX, 8, tvSafeX, 2),
+                                child: Center(
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 16,
+                                      vertical: 7,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: deep,
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: const Text(
+                                      'Aperte Voltar novamente para sair',
+                                      maxLines: 1,
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w700,
+                                        color: Colors.white,
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ),
+                            ValueListenableBuilder<String>(
+                              valueListenable: AppState.loadStageLabel,
+                              builder: (_, stageLabel, __) {
+                                if (stageLabel.isEmpty || loading) {
+                                  return const SizedBox.shrink();
+                                }
+                                return Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                      tvSafeX, 6, tvSafeX, 2),
+                                  child: Align(
+                                    alignment: Alignment.centerRight,
+                                    child: Text(
+                                      '$stageLabel • ${AppState.countsLabel}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style:
+                                          TextStyle(fontSize: 14, color: muted),
+                                    ),
+                                  ),
+                                );
+                              },
                             ),
-                          ),
-                        ValueListenableBuilder<String>(
-                          valueListenable: AppState.loadStageLabel,
-                          builder: (_, stageLabel, __) {
-                            if (stageLabel.isEmpty || loading) {
-                              return const SizedBox.shrink();
-                            }
-                            return Padding(
-                              padding: const EdgeInsets.fromLTRB(
-                                  tvSafeX, 6, tvSafeX, 2),
-                              child: Align(
-                                alignment: Alignment.centerRight,
-                                child: Text(
-                                  '$stageLabel • ${AppState.countsLabel}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontSize: 14, color: muted),
+                            if (statusText.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                    tvSafeX, 6, tvSafeX, 2),
+                                child: Align(
+                                  alignment: Alignment.centerRight,
+                                  child: Text(
+                                    statusText,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style:
+                                        TextStyle(fontSize: 14, color: muted),
+                                  ),
                                 ),
                               ),
-                            );
-                          },
-                        ),
-                        if (statusText.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(
-                                tvSafeX, 6, tvSafeX, 2),
-                            child: Align(
-                              alignment: Alignment.centerRight,
-                              child: Text(
-                                statusText,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontSize: 14, color: muted),
+                            _simpleBanner(featured),
+                            Expanded(
+                              child: ListView.builder(
+                                key: _homeListKey,
+                                controller: _scroll,
+                                padding: const EdgeInsets.only(bottom: 48),
+                                physics: const ClampingScrollPhysics(),
+                                cacheExtent: 420,
+                                itemCount: _homeRows.length +
+                                    (_homeRows.isEmpty && hasSources && !loading
+                                        ? 1
+                                        : 0),
+                                itemBuilder: (_, i) {
+                                  if (i < _homeRows.length) {
+                                    return row(_homeRows[i], i);
+                                  }
+                                  return emptyRow('Filmes e séries');
+                                },
                               ),
                             ),
-                          ),
-                        _simpleBanner(featured),
-                        Expanded(
-                          child: ListView.builder(
-                            key: _homeListKey,
-                            controller: _scroll,
-                            padding: const EdgeInsets.only(bottom: 48),
-                            physics: const ClampingScrollPhysics(),
-                            cacheExtent: 420,
-                            itemCount: _homeRows.length +
-                                (_homeRows.isEmpty && hasSources && !loading
-                                    ? 1
-                                    : 0),
-                            itemBuilder: (_, i) {
-                              if (i < _homeRows.length) {
-                                return row(_homeRows[i], i);
-                              }
-                              return emptyRow('Filmes e séries');
-                            },
-                          ),
+                          ],
                         ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
