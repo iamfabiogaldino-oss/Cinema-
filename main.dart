@@ -1,10 +1,8 @@
-// Cinemax — junção das partes enviadas com correção de D-pad / Fire TV.
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -132,7 +130,6 @@ class UnderPlayerIsolation extends StatelessWidget {
 
 late SharedPreferences prefs;
 final appNavigatorKey = GlobalKey<NavigatorState>();
-const secure = FlutterSecureStorage();
 bool stabilitySafeMode = false;
 Timer? _stabilityStableTimer;
 
@@ -182,7 +179,6 @@ void navClick() {
   } catch (_) {}
 }
 
-/// D-pad / Fire TV (correção aplicada)
 class TvNav {
   static String screen = 'home', zone = 'hero', lastKey = '-', element = '-';
   static int column = 0;
@@ -210,8 +206,7 @@ class TvNav {
       k == LogicalKeyboardKey.backspace ||
       k == LogicalKeyboardKey.browserBack ||
       k == LogicalKeyboardKey.goBack ||
-      k == LogicalKeyboardKey.gameButtonB ||
-      k == LogicalKeyboardKey.appCommand;
+      k == LogicalKeyboardKey.gameButtonB;
 
   static bool isSelect(LogicalKeyboardKey k) =>
       k == LogicalKeyboardKey.select ||
@@ -271,7 +266,6 @@ class DpadItem extends StatelessWidget {
 final _yearAnyRe = RegExp(r'\b(19|20)\d{2}\b');
 final _ttRe = RegExp(r'\btt\d{5,}\b', caseSensitive: false);
 final _spaceRe = RegExp(r'\s+');
-final _edgeRe = RegExp(r'^[\s\-_.:,|]+|[\s\-_.:,|]+$');
 final _epRe = RegExp(
   r'\b(?:S\d{1,2}\s*E\d{1,3}|E\d{1,3}|EP\d{1,3}|Episode\s+\d+|T\d{1,2}\s*E\d{1,3})\b',
   caseSensitive: false,
@@ -312,7 +306,7 @@ String cleanSeriesName(String input) => input
 
 enum Kind { live, movie, series }
 Kind kindFromGroup(String group, String name) {
-  final g = '${group.toLowerCase()}${name.toLowerCase()}';
+  final g = '${group.toLowerCase()} ${name.toLowerCase()}';
   if (g.contains('filme') ||
       g.contains('movie') ||
       g.contains('cinema') ||
@@ -403,34 +397,8 @@ class Item {
     return clean.isEmpty ? raw.trim() : clean;
   })();
   late final String searchText = seriesKey(
-      series.isEmpty || series == name ? '$name $group' : '$name $series$group');
-  late final String metaCacheKey = '${kind.index}\vert{}${seriesKey(displayTitle)}';
-  Item withArtwork({
-    String? logo,
-    String? backdrop,
-    String? plot,
-    String? rating,
-    String? imdbId,
-  }) =>
-      Item(
-        name: name,
-        group: group,
-        url: url,
-        logo: logo ?? this.logo,
-        kind: kind,
-        series: series,
-        season: season,
-        episode: episode,
-        plot: plot ?? this.plot,
-        rating: rating ?? this.rating,
-        epgId: epgId,
-        xtreamSeriesId: xtreamSeriesId,
-        added: added,
-        imdbId: imdbId ?? this.imdbId,
-        backdrop: backdrop ?? this.backdrop,
-        sourceId: sourceId,
-        variants: variants,
-      );
+      series.isEmpty || series == name ? '$name $group' : '$name $series $group');
+  late final String metaCacheKey = '${kind.index}|${seriesKey(displayTitle)}';
 }
 
 class MetadataCache {
@@ -512,8 +480,8 @@ Future<List<Item>> loadXtreamCatalog({
         for (final e in jsonDecode(r.body) as List) {
           final m = e as Map<String, dynamic>;
           final ext = (m['container_extension'] ?? 'mp4').toString();
-          final id =
-              (m[kind == Kind.series ? 'series_id' : 'stream_id'] ?? '').toString();
+          final id = (m[kind == Kind.series ? 'series_id' : 'stream_id'] ?? '')
+              .toString();
           result.add(Item(
             name: (m['name'] ?? 'Item').toString(),
             group: cleanGroupName((m['category_name'] ?? '').toString()),
@@ -617,6 +585,19 @@ class AppState extends ChangeNotifier {
   bool get loading => _loading;
   String _search = '', _selectedGroup = 'Tudo';
   List<String> _groups = ['Tudo'];
+  List<String> get groups => List.unmodifiable(_groups);
+
+  void setSearch(String value) {
+    _search = value.trim();
+    _applyFilters();
+    notifyListeners();
+  }
+
+  void setGroup(String value) {
+    _selectedGroup = value;
+    _applyFilters();
+    notifyListeners();
+  }
 
   Future<void> loadCatalog() async {
     _loading = true;
@@ -630,4 +611,912 @@ class AppState extends ChangeNotifier {
           if (res.statusCode == 200) {
             loaded.addAll(parseM3U(res.body, sourceId: m3uUrl));
           }
-        }
+        } catch (_) {}
+      }
+      final xtBase = prefs.getString('xt_base') ?? '',
+          xtUser = prefs.getString('xt_user') ?? '',
+          xtPass = prefs.getString('xt_pass') ?? '';
+      if (xtBase.isNotEmpty && xtUser.isNotEmpty && xtPass.isNotEmpty) {
+        try {
+          loaded.addAll(await loadXtreamCatalog(
+            baseUrl: xtBase,
+            username: xtUser,
+            password: xtPass,
+          ));
+        } catch (_) {}
+      }
+      _allItems = loaded;
+      _applyFilters();
+    } finally {
+      _loading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> openSeries(Item series) async {
+    final variants = await resolveSeriesVariants(series);
+    final idx = _allItems.indexWhere((e) => e.key == series.key);
+    if (idx >= 0) {
+      _allItems[idx] = Item(
+        name: series.name,
+        group: series.group,
+        url: series.url,
+        logo: series.logo,
+        kind: series.kind,
+        series: series.series,
+        season: series.season,
+        episode: series.episode,
+        plot: series.plot,
+        rating: series.rating,
+        epgId: series.epgId,
+        xtreamSeriesId: series.xtreamSeriesId,
+        added: series.added,
+        imdbId: series.imdbId,
+        backdrop: series.backdrop,
+        sourceId: series.sourceId,
+        variants: variants,
+      );
+      _applyFilters();
+      notifyListeners();
+    }
+  }
+
+  void _applyFilters() {
+    var list = _allItems;
+    if (_selectedGroup != 'Tudo') {
+      list = list.where((e) => e.group == _selectedGroup).toList();
+    }
+    if (_search.isNotEmpty) {
+      final q = _search.toLowerCase();
+      list = list.where((e) => e.searchText.toLowerCase().contains(q)).toList();
+    }
+    _filteredItems = list;
+    final gs = <String>{'Tudo'};
+    for (final it in _allItems) {
+      if (it.group.isNotEmpty) gs.add(it.group);
+    }
+    _groups = gs.toList();
+  }
+
+  Future<void> refresh() async => loadCatalog();
+}
+
+final appState = AppState();
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  try {
+    prefs = await SharedPreferences.getInstance();
+  } catch (_) {
+    prefs = await SharedPreferences.getInstance();
+  }
+  _initStabilityMode();
+  final savedTheme = prefs.getString('theme_id');
+  darkMode.value = savedTheme == null ? true : savedTheme == 'preto';
+  applySystemBars();
+  try {
+    await WakelockPlus.enable();
+  } catch (_) {}
+  MediaKit.ensureInitialized();
+  await appState.loadCatalog();
+  runApp(const CinemaxApp());
+}
+
+class CinemaxApp extends StatelessWidget {
+  const CinemaxApp({super.key});
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        title: 'Cinemax',
+        debugShowCheckedModeBanner: false,
+        navigatorKey: appNavigatorKey,
+        navigatorObservers: [PlayerRouteObserver()],
+        theme: ThemeData(
+          brightness: Brightness.dark,
+          scaffoldBackgroundColor: bg,
+          colorScheme: ColorScheme.fromSeed(
+            seedColor: Colors.deepPurple,
+            brightness: Brightness.dark,
+          ),
+          useMaterial3: true,
+        ),
+        initialRoute: '/',
+        routes: {
+          '/': (context) => const HomeScreen(),
+          'settings': (context) => const SettingsScreen(),
+        },
+        onGenerateRoute: (settings) {
+          if (settings.name == 'player') {
+            return MaterialPageRoute(
+              settings: settings,
+              builder: (_) => PlayerPage(item: settings.arguments as Item),
+            );
+          }
+          if (settings.name == 'details') {
+            return MaterialPageRoute(
+              settings: settings,
+              builder: (_) => DetailsScreen(item: settings.arguments as Item),
+            );
+          }
+          return null;
+        },
+      );
+}
+
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({super.key});
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  final ScrollController _scrollController = ScrollController();
+  final FocusNode _heroFocus = FocusNode();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    _heroFocus.dispose();
+    super.dispose();
+  }
+
+  void _openPlayer(Item item) {
+    if (!PlayerRouteGuard.tryAcquire()) return;
+    Navigator.of(context)
+        .pushNamed('player', arguments: item)
+        .whenComplete(() async => PlayerRouteGuard.releaseAfterClose());
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+        animation: appState,
+        builder: (_, __) => UnderPlayerIsolation(
+          child: Scaffold(
+            backgroundColor: bg,
+            body: SafeArea(
+              child: ValueListenableBuilder<bool>(
+                valueListenable: playerPlaying,
+                builder: (_, playing, __) => AnimatedOpacity(
+                  duration: const Duration(milliseconds: 250),
+                  opacity: playing ? 0.35 : 1,
+                  child: appState.loading
+                      ? const Center(child: CircularProgressIndicator())
+                      : _buildContent(appState),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+  Widget _buildContent(AppState app) {
+    final featured =
+        app.filteredItems.isNotEmpty ? app.filteredItems.first : null;
+    return SingleChildScrollView(
+      controller: _scrollController,
+      padding: const EdgeInsets.symmetric(horizontal: tvSafeX, vertical: 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildTopBar(),
+          const SizedBox(height: 28),
+          if (featured != null) ...[
+            _buildHero(featured),
+            const SizedBox(height: 36),
+          ],
+          _buildSection(
+              title: 'Continuar assistindo',
+              items: app.filteredItems,
+              horizontal: true),
+          const SizedBox(height: 32),
+          _buildSection(
+              title: 'Filmes',
+              items:
+                  app.filteredItems.where((e) => e.kind == Kind.movie).toList()),
+          const SizedBox(height: 32),
+          _buildSection(
+              title: 'Séries',
+              items: app.filteredItems
+                  .where((e) => e.kind == Kind.series)
+                  .toList()),
+          const SizedBox(height: 32),
+          _buildSection(
+              title: 'Ao vivo',
+              items:
+                  app.filteredItems.where((e) => e.kind == Kind.live).toList(),
+              horizontal: true),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTopBar() => Row(
+        children: [
+          Text('Cinemax',
+              style: AppType.heroTitle()
+                  .copyWith(color: fg, fontWeight: FontWeight.w700)),
+          const Spacer(),
+          for (final l in ['Início', 'Filmes', 'Séries', 'Ao vivo']) ...[
+            DpadItem(
+              zone: 'topbar',
+              element: l,
+              onSelect: () {},
+              child: Builder(
+                builder: (context) => Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: Focus.of(context).hasFocus
+                        ? focusFill
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(l,
+                      style: AppType.rowTitle(fg)
+                          .copyWith(fontSize: AppType.topNavSize)),
+                ),
+              ),
+            ),
+            const SizedBox(width: 18),
+          ],
+          DpadItem(
+            zone: 'topbar',
+            element: 'settings',
+            onSelect: () => Navigator.of(context).pushNamed('settings'),
+            child: IconButton(
+              focusColor: focusFill,
+              icon: Icon(Icons.settings, color: fg),
+              onPressed: () {
+                navClick();
+                Navigator.of(context).pushNamed('settings');
+              },
+            ),
+          ),
+        ],
+      );
+
+  Widget _buildHero(Item item) => DpadItem(
+        focusNode: _heroFocus,
+        zone: 'hero',
+        element: item.displayTitle,
+        onSelect: () => _openPlayer(item),
+        child: Builder(
+          builder: (context) {
+            final focused = Focus.of(context).hasFocus;
+            return Container(
+              height: 260,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                    color: focused ? focusAccent : Colors.transparent, width: 3),
+                image: DecorationImage(
+                  image: NetworkImage(validCoverUrl(item.backdrop).isNotEmpty
+                      ? item.backdrop
+                      : item.logo),
+                  fit: BoxFit.cover,
+                ),
+              ),
+              child: Container(
+                padding: const EdgeInsets.all(28),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(20),
+                  gradient: LinearGradient(
+                    colors: [
+                      overlayScrim.withValues(alpha: 0.92),
+                      overlayScrim.withValues(alpha: 0.35),
+                      Colors.transparent,
+                    ],
+                  ),
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(
+                        width: 420,
+                        child: Text(item.displayTitle,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppType.heroTitle())),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                        width: 460,
+                        child: Text(item.plot,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppType.overlaySynopsis())),
+                    const SizedBox(height: 18),
+                    Row(
+                      children: [
+                        DpadItem(
+                          zone: 'hero',
+                          element: 'play',
+                          onSelect: () => _openPlayer(item),
+                          child: ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                                backgroundColor: darkButton,
+                                foregroundColor: Colors.white),
+                            onPressed: () => _openPlayer(item),
+                            icon: const Icon(Icons.play_arrow),
+                            label: const Text('Reproduzir'),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        DpadItem(
+                          zone: 'hero',
+                          element: 'details',
+                          onSelect: () => Navigator.of(context)
+                              .pushNamed('details', arguments: item),
+                          child: OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                                foregroundColor: Colors.white),
+                            onPressed: () => Navigator.of(context)
+                                .pushNamed('details', arguments: item),
+                            child: const Text('Detalhes'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      );
+
+  Widget _buildSection(
+      {required String title,
+      required List<Item> items,
+      bool horizontal = false}) {
+    final list = items.take(12).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title,
+            style: AppType.rowTitle(fg)
+                .copyWith(fontSize: 18, fontWeight: FontWeight.w700)),
+        const SizedBox(height: 14),
+        SizedBox(
+          height:
+              horizontal ? horizontalCardHeight + 24 : posterCardHeight + 24,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: list.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 16),
+            itemBuilder: (_, i) => _buildCard(list[i], horizontal: horizontal),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCard(Item item, {required bool horizontal}) {
+    final w = horizontal ? horizontalCardWidth : posterCardWidth;
+    final h = horizontal ? horizontalCardHeight : posterCardHeight;
+    return DpadItem(
+      zone: 'row',
+      element: item.displayTitle,
+      onSelect: () => _openPlayer(item),
+      child: Builder(
+        builder: (context) {
+          final focused = Focus.of(context).hasFocus;
+          return AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            width: w,
+            height: h,
+            transform: Matrix4.identity()..scale(focused ? 1.05 : 1.0),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                  color: focused ? focusAccent : Colors.white12,
+                  width: focused ? 3 : 1),
+              image: DecorationImage(
+                image: NetworkImage(validCoverUrl(item.logo).isNotEmpty
+                    ? item.logo
+                    : validCoverUrl(item.backdrop)),
+                fit: BoxFit.cover,
+              ),
+            ),
+            alignment: Alignment.bottomLeft,
+            padding: const EdgeInsets.all(10),
+            child: Text(item.displayTitle,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600)),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class SettingsScreen extends StatefulWidget {
+  const SettingsScreen({super.key});
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  late bool navSound, autoCatalog, audioHardware, pixelOpenGl, tvNavDebug;
+  late String decoder, streamFormat;
+  late int bufferLimitMb, epgDays;
+
+  @override
+  void initState() {
+    super.initState();
+    navSound = prefs.getBool('nav_sound') ?? true;
+    autoCatalog = prefs.getBool('auto_catalog') ?? true;
+    audioHardware = prefs.getBool('audio_hardware') ?? true;
+    pixelOpenGl = prefs.getBool('pixel_opengl') ?? false;
+    decoder = prefs.getString('decoder') ?? 'hardware';
+    streamFormat = prefs.getString('stream_format') ?? 'padrao';
+    bufferLimitMb = (prefs.getInt('buffer_limit_mb') ?? 20).clamp(8, 32);
+    epgDays = (prefs.getInt('epg_days') ?? 7).clamp(1, 14);
+    tvNavDebug = prefs.getBool('tv_nav_debug') ?? false;
+  }
+
+  Future<void> _save() async {
+    await prefs.setBool('nav_sound', navSound);
+    await prefs.setBool('auto_catalog', autoCatalog);
+    await prefs.setBool('audio_hardware', audioHardware);
+    await prefs.setBool('pixel_opengl', pixelOpenGl);
+    await prefs.setString('decoder', decoder);
+    await prefs.setString('stream_format', streamFormat);
+    await prefs.setInt('buffer_limit_mb', bufferLimitMb);
+    await prefs.setInt('epg_days', epgDays);
+    await prefs.setBool('tv_nav_debug', tvNavDebug);
+    TvNav.refreshDebug();
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Configurações salvas')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => UnderPlayerIsolation(
+        child: PopScope(
+          canPop: true,
+          child: Focus(
+            onKeyEvent: (_, event) {
+              if (event is KeyDownEvent && TvNav.isBack(event.logicalKey)) {
+                navClick();
+                Navigator.of(context).maybePop();
+                return KeyEventResult.handled;
+              }
+              return KeyEventResult.ignored;
+            },
+            child: Scaffold(
+              backgroundColor: bg,
+              appBar: AppBar(
+                  backgroundColor: topNavBg, title: const Text('Configurações')),
+              body: SafeArea(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: tvSafeX, vertical: 28),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SwitchListTile(
+                          title:
+                              Text('Som ao navegar', style: TextStyle(color: fg)),
+                          value: navSound,
+                          onChanged: (v) => setState(() => navSound = v)),
+                      SwitchListTile(
+                          title: Text('Debug D-pad', style: TextStyle(color: fg)),
+                          value: tvNavDebug,
+                          onChanged: (v) => setState(() => tvNavDebug = v)),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: DpadItem(
+                              zone: 'settings',
+                              element: 'clear_cache',
+                              onSelect: MetadataCache.clear,
+                              child: OutlinedButton(
+                                  onPressed: MetadataCache.clear,
+                                  child: const Text('Limpar cache')),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: DpadItem(
+                              zone: 'settings',
+                              element: 'reload',
+                              onSelect: appState.refresh,
+                              child: ElevatedButton(
+                                  onPressed: appState.refresh,
+                                  child: const Text('Recarregar')),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 24),
+                      Center(
+                        child: DpadItem(
+                          zone: 'settings',
+                          element: 'save',
+                          onSelect: _save,
+                          child: ElevatedButton(
+                              onPressed: _save, child: const Text('Salvar')),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+}
+
+class PlayerPage extends StatefulWidget {
+  const PlayerPage({super.key, required this.item});
+  final Item item;
+  @override
+  State<PlayerPage> createState() => _PlayerPageState();
+}
+
+class _PlayerPageState extends State<PlayerPage> {
+  late final Player _player;
+  late final VideoController _controller;
+  final FocusNode _osdFocusNode = FocusNode();
+  bool _initialized = false, _loading = true, _error = false, _playing = false;
+  bool _controlsVisible = true;
+  String _errorMessage = '';
+  Duration _position = Duration.zero, _duration = Duration.zero;
+  Timer? _hideTimer, _positionTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _initPlayer();
+  }
+
+  Future<void> _initPlayer() async {
+    try {
+      _player = Player(
+          configuration: PlayerConfiguration(
+              bufferSize: PlayerSettings.bufferLimitMb * 1024 * 1024));
+      _controller = VideoController(_player,
+          configuration: const VideoControllerConfiguration());
+      _player.stream.playing.listen((v) {
+        if (!mounted) return;
+        setState(() => _playing = v);
+        playerPlaying.value = v;
+      });
+      _player.stream.position.listen((v) {
+        if (mounted) _position = v;
+      });
+      _player.stream.duration.listen((v) {
+        if (mounted) setState(() => _duration = v);
+      });
+      _player.stream.error.listen((m) {
+        if (!mounted) return;
+        setState(() {
+          _error = true;
+          _errorMessage = m;
+          _loading = false;
+        });
+      });
+      await _player.open(Media(widget.item.url), play: true);
+      if (!mounted) return;
+      setState(() {
+        _initialized = true;
+        _loading = false;
+      });
+      _positionTimer =
+          Timer.periodic(const Duration(milliseconds: 500), (_) async {
+        if (!mounted) return;
+        final pos = await _player.state.position;
+        setState(() => _position = pos);
+      });
+      _scheduleHide();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = true;
+        _errorMessage = e.toString();
+        _loading = false;
+      });
+    }
+  }
+
+  void _scheduleHide() {
+    _hideTimer?.cancel();
+    setState(() => _controlsVisible = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _controlsVisible) _osdFocusNode.requestFocus();
+    });
+    _hideTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => _controlsVisible = false);
+    });
+  }
+
+  Future<void> _seekRelative(Duration delta) async {
+    final t = _position + delta;
+    await _player.seek(t < Duration.zero
+        ? Duration.zero
+        : (t > _duration ? _duration : t));
+    _scheduleHide();
+  }
+
+  KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final k = event.logicalKey;
+    TvNav.report(screen: 'player', zone: 'video', key: k, element: 'player');
+    if (TvNav.isSelect(k)) {
+      navClick();
+      if (!_controlsVisible) {
+        _scheduleHide();
+        return KeyEventResult.handled;
+      }
+      _player.playOrPause();
+      _scheduleHide();
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.mediaPlayPause ||
+        k == LogicalKeyboardKey.mediaPlay ||
+        k == LogicalKeyboardKey.mediaPause) {
+      navClick();
+      _player.playOrPause();
+      _scheduleHide();
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.arrowRight ||
+        k == LogicalKeyboardKey.mediaFastForward ||
+        k == LogicalKeyboardKey.mediaTrackNext) {
+      navClick();
+      _seekRelative(const Duration(seconds: 10));
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.arrowLeft ||
+        k == LogicalKeyboardKey.mediaRewind ||
+        k == LogicalKeyboardKey.mediaTrackPrevious) {
+      navClick();
+      _seekRelative(const Duration(seconds: -10));
+      return KeyEventResult.handled;
+    }
+    if (TvNav.isBack(k)) {
+      navClick();
+      if (_controlsVisible && event is KeyDownEvent) {
+        _hideTimer?.cancel();
+        setState(() => _controlsVisible = false);
+        return KeyEventResult.handled;
+      }
+      Navigator.of(context).maybePop();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  void dispose() {
+    _hideTimer?.cancel();
+    _positionTimer?.cancel();
+    _osdFocusNode.dispose();
+    playerPlaying.value = false;
+    _player.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+        canPop: true,
+        onPopInvokedWithResult: (_, __) => playerPlaying.value = false,
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          body: Focus(
+            autofocus: true,
+            onKeyEvent: _handleKey,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (_initialized)
+                  Video(controller: _controller)
+                else
+                  const Center(
+                      child: CircularProgressIndicator(color: Colors.white)),
+                if (_loading)
+                  const Center(
+                      child: Text('Carregando...',
+                          style: TextStyle(color: Colors.white))),
+                if (_error)
+                  Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.error, color: Colors.red, size: 48),
+                        Text(_errorMessage,
+                            style: const TextStyle(color: Colors.white70)),
+                        DpadItem(
+                          zone: 'player_error',
+                          element: 'back',
+                          onSelect: () => Navigator.of(context).maybePop(),
+                          child: ElevatedButton(
+                              onPressed: () => Navigator.of(context).maybePop(),
+                              child: const Text('Voltar')),
+                        ),
+                      ],
+                    ),
+                  ),
+                AnimatedOpacity(
+                  opacity: _controlsVisible ? 1 : 0,
+                  duration: const Duration(milliseconds: 250),
+                  child: IgnorePointer(
+                    ignoring: !_controlsVisible,
+                    child: Align(
+                      alignment: Alignment.bottomCenter,
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            DpadItem(
+                              zone: 'osd',
+                              element: 'rewind',
+                              onSelect: () =>
+                                  _seekRelative(const Duration(seconds: -10)),
+                              child: IconButton(
+                                  icon: const Icon(Icons.replay_10,
+                                      color: Colors.white),
+                                  onPressed: () => _seekRelative(
+                                      const Duration(seconds: -10))),
+                            ),
+                            DpadItem(
+                              focusNode: _osdFocusNode,
+                              zone: 'osd',
+                              element: 'play_pause',
+                              onSelect: _player.playOrPause,
+                              child: IconButton(
+                                  icon: Icon(
+                                      _playing ? Icons.pause : Icons.play_arrow,
+                                      color: Colors.white),
+                                  onPressed: _player.playOrPause),
+                            ),
+                            DpadItem(
+                              zone: 'osd',
+                              element: 'forward',
+                              onSelect: () =>
+                                  _seekRelative(const Duration(seconds: 10)),
+                              child: IconButton(
+                                  icon: const Icon(Icons.forward_10,
+                                      color: Colors.white),
+                                  onPressed: () => _seekRelative(
+                                      const Duration(seconds: 10))),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+}
+
+class DetailsScreen extends StatefulWidget {
+  const DetailsScreen({super.key, required this.item});
+  final Item item;
+  @override
+  State<DetailsScreen> createState() => _DetailsScreenState();
+}
+
+class _DetailsScreenState extends State<DetailsScreen> {
+  late Item _item;
+  bool _loadingEpisodes = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _item = widget.item;
+    if (_item.kind == Kind.series && _item.variants.isEmpty) _loadEpisodes();
+  }
+
+  Future<void> _loadEpisodes() async {
+    setState(() => _loadingEpisodes = true);
+    await appState.openSeries(_item);
+    final found = appState.allItems.where((e) => e.key == _item.key).toList();
+    if (mounted) {
+      setState(() {
+        if (found.isNotEmpty) _item = found.first;
+        _loadingEpisodes = false;
+      });
+    }
+  }
+
+  void _openPlayer(Item target) {
+    if (target.url.isEmpty || !PlayerRouteGuard.tryAcquire()) return;
+    Navigator.of(context)
+        .pushNamed('player', arguments: target)
+        .whenComplete(() async => PlayerRouteGuard.releaseAfterClose());
+  }
+
+  @override
+  Widget build(BuildContext context) => UnderPlayerIsolation(
+        child: PopScope(
+          canPop: true,
+          child: Focus(
+            onKeyEvent: (_, event) {
+              if (event is KeyDownEvent && TvNav.isBack(event.logicalKey)) {
+                navClick();
+                Navigator.of(context).maybePop();
+                return KeyEventResult.handled;
+              }
+              return KeyEventResult.ignored;
+            },
+            child: Scaffold(
+              backgroundColor: bg,
+              appBar: AppBar(
+                  backgroundColor: topNavBg, title: Text(_item.displayTitle)),
+              body: SafeArea(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: tvSafeX, vertical: 28),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(_item.displayTitle,
+                          style: AppType.detailTitle().copyWith(color: fg)),
+                      const SizedBox(height: 12),
+                      Text(_item.group, style: TextStyle(color: muted)),
+                      const SizedBox(height: 20),
+                      Text(
+                          _item.plot.isNotEmpty
+                              ? _item.plot
+                              : 'Sem sinopse disponível.',
+                          style: TextStyle(color: fg)),
+                      const SizedBox(height: 24),
+                      if (_item.url.isNotEmpty)
+                        DpadItem(
+                          zone: 'details',
+                          element: 'play',
+                          onSelect: () => _openPlayer(_item),
+                          child: ElevatedButton.icon(
+                            onPressed: () => _openPlayer(_item),
+                            icon: const Icon(Icons.play_arrow),
+                            label: const Text('Reproduzir'),
+                          ),
+                        ),
+                      if (_item.kind == Kind.series) ...[
+                        const SizedBox(height: 24),
+                        Text('Episódios',
+                            style: AppType.rowTitle(fg).copyWith(fontSize: 18)),
+                        if (_loadingEpisodes)
+                          const CircularProgressIndicator()
+                        else
+                          for (final ep in _item.variants)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: DpadItem(
+                                zone: 'episodes',
+                                element: ep.name,
+                                onSelect: () => _openPlayer(ep),
+                                child: ListTile(
+                                  tileColor: panel,
+                                  title: Text(
+                                      'T${ep.season}E${ep.episode} · ${ep.name}',
+                                      style: TextStyle(color: fg)),
+                                  onTap: () => _openPlayer(ep),
+                                ),
+                              ),
+                            ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+}
