@@ -6465,6 +6465,7 @@ class Poster extends StatelessWidget {
     this.ensureVisibleOnFocus = true,
     this.onLongPress,
     this.scaleOnFocus = true,
+    this.showNameBelow = false,
   });
   final Item item;
   final VoidCallback? onLongPress;
@@ -6476,6 +6477,9 @@ class Poster extends StatelessWidget {
   final FocusNode? focusNode;
   final bool ensureVisibleOnFocus;
   final bool scaleOnFocus;
+  // Home (referência 2026-12-29): pôster vertical com o nome
+  // embaixo. Outras telas mantêm o card como estava.
+  final bool showNameBelow;
   @override
   Widget build(BuildContext context) {
     Theme.of(context); // redesenha ao trocar claro/escuro
@@ -6622,128 +6626,159 @@ class Poster extends StatelessWidget {
             ensureVisibleOnFocus: ensureVisibleOnFocus,
             child: SizedBox(
               width: w,
-              child: AspectRatio(
-                // proporção travada: pôster 2:3; banner/Continuar 16:9
-                aspectRatio: horizontal ? 16 / 9 : 2 / 3,
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: panel,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      ArtworkImage(
-                        item: item,
-                        candidates: covers,
-                        backdrop: horizontal,
-                        fallback: fallback(),
-                        // decode perto do slot real (não original):
-                        // pôster ~176x264, horizontal ~288x162.
-                        cacheWidth: (w * 0.85).round(),
-                        cacheHeight: (horizontal ? w * 0.52 : w * 1.28).round(),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  AspectRatio(
+                    // proporção travada: pôster 2:3; banner/Continuar 16:9
+                    aspectRatio: horizontal ? 16 / 9 : 2 / 3,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: panel,
+                        borderRadius: BorderRadius.circular(8),
                       ),
-                      // referência: pôster vertical limpo, sem texto
-                      // embaixo/sobre a capa. O card horizontal largo
-                      // (Continuar/Ao vivo) mantém título pequeno.
-                      if (horizontal)
-                        Positioned(
-                          left: 0,
-                          right: 0,
-                          bottom: 0,
-                          child: IgnorePointer(
-                            child: Container(
-                              padding: const EdgeInsets.fromLTRB(10, 22, 10, 9),
-                              decoration: const BoxDecoration(
-                                gradient: LinearGradient(
-                                  begin: Alignment.topCenter,
-                                  end: Alignment.bottomCenter,
-                                  colors: [Colors.transparent, Colors.black87],
+                      clipBehavior: Clip.antiAlias,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          ArtworkImage(
+                            item: item,
+                            candidates: covers,
+                            backdrop: horizontal,
+                            fallback: fallback(),
+                            // decode perto do slot real (não original):
+                            // pôster ~176x264, horizontal ~288x162.
+                            cacheWidth: (w * 0.85).round(),
+                            cacheHeight:
+                                (horizontal ? w * 0.52 : w * 1.28).round(),
+                          ),
+                          // referência: pôster vertical limpo, sem texto
+                          // embaixo/sobre a capa. O card horizontal largo
+                          // (Continuar/Ao vivo) mantém título pequeno.
+                          if (horizontal)
+                            Positioned(
+                              left: 0,
+                              right: 0,
+                              bottom: 0,
+                              child: IgnorePointer(
+                                child: Container(
+                                  padding:
+                                      const EdgeInsets.fromLTRB(10, 22, 10, 9),
+                                  decoration: const BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                      colors: [
+                                        Colors.transparent,
+                                        Colors.black87
+                                      ],
+                                    ),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        displayName,
+                                        maxLines: horizontal ? 1 : 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w500,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      if (metaLine.isNotEmpty)
+                                        Text(
+                                          metaLine,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 11,
+                                            color: Colors.white70,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
                                 ),
                               ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    displayName,
-                                    maxLines: horizontal ? 1 : 2,
+                            ),
+                          if (metaBadge.isNotEmpty && horizontal)
+                            Positioned(
+                              top: 4,
+                              left: 4,
+                              child: IgnorePointer(
+                                child: Container(
+                                  constraints: BoxConstraints(maxWidth: w - 40),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black87,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    metaBadge,
+                                    maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
-                                      fontSize: 14,
+                                      fontSize: 12,
                                       fontWeight: FontWeight.w500,
                                       color: Colors.white,
                                     ),
                                   ),
-                                  if (metaLine.isNotEmpty)
-                                    Text(
-                                      metaLine,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 11,
-                                        color: Colors.white70,
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      if (metaBadge.isNotEmpty && horizontal)
-                        Positioned(
-                          top: 4,
-                          left: 4,
-                          child: IgnorePointer(
-                            child: Container(
-                              constraints: BoxConstraints(maxWidth: w - 40),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.black87,
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Text(
-                                metaBadge,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w500,
-                                  color: Colors.white,
                                 ),
                               ),
                             ),
-                          ),
-                        ),
-                      if (fav)
-                        const Positioned(
-                          top: 4,
-                          right: 4,
-                          child: IgnorePointer(
-                            child: Icon(Icons.star, color: accent, size: 18),
-                          ),
-                        ),
-                      if (prog > 0)
-                        Positioned(
-                          left: 0,
-                          right: 0,
-                          bottom: 0,
-                          child: IgnorePointer(
-                            child: LinearProgressIndicator(
-                              value: AppState.progressFraction(item),
-                              minHeight: 4,
-                              backgroundColor: const Color(0x3310233B),
-                              valueColor: const AlwaysStoppedAnimation(accent),
+                          if (fav)
+                            const Positioned(
+                              top: 4,
+                              right: 4,
+                              child: IgnorePointer(
+                                child:
+                                    Icon(Icons.star, color: accent, size: 18),
+                              ),
                             ),
-                          ),
-                        ),
-                    ],
+                          if (prog > 0)
+                            Positioned(
+                              left: 0,
+                              right: 0,
+                              bottom: 0,
+                              child: IgnorePointer(
+                                child: LinearProgressIndicator(
+                                  value: AppState.progressFraction(item),
+                                  minHeight: 4,
+                                  backgroundColor: const Color(0x3310233B),
+                                  valueColor:
+                                      const AlwaysStoppedAnimation(accent),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                   ),
-                ),
+                  if (showNameBelow) ...[
+                    const SizedBox(height: 6),
+                    SizedBox(
+                      height: 34,
+                      child: Text(
+                        displayName,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          height: 1.15,
+                          fontWeight: FontWeight.w500,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
           ),
@@ -13633,7 +13668,6 @@ class _HomeRow {
     this.id,
     this.title,
     this.items, {
-    this.horizontal = false,
     this.kind,
     this.group,
     this.fixedItems,
@@ -13641,7 +13675,6 @@ class _HomeRow {
   });
   final String id, title;
   final List<Item> items;
-  final bool horizontal;
   final Kind? kind;
   final String? group; // categoria da lista; null = todas do tipo
   final List<Item>? fixedItems; // fileira curada (Clássicos etc.)
@@ -13661,8 +13694,16 @@ class _HomePageState extends State<HomePage> {
   // fixo fora do foco e poucas fileiras. Uma única matriz de setas:
   // _zone 0 = menu; _zone 1+ = fileira (_zone - 1).
   int _zone = 0, _menuIdx = 0, _colIdx = 0;
-  final _heroNode = FocusNode();
+  final _heroNode = FocusNode(); // botão Assistir do destaque
+  final _heroListNode = FocusNode(); // botão Minha lista
+  int _heroBtn = 0; // 0 = Assistir, 1 = Minha lista
   Item? _featuredItem;
+  // Destaque acompanha o card focado nas fileiras (referência
+  // 2026-12-29) sem rebuild da Home: só o banner escuta, com
+  // debounce p/ segurar a seta não redesenhar a cada card.
+  final _heroItem = ValueNotifier<Item?>(null);
+  final _heroVersion = ValueNotifier<int>(0);
+  Timer? _heroDebounce;
   bool _heroFocusDone = false;
   final _scroll = ScrollController();
   final _menuNodes = [for (var i = 0; i < 6; i++) FocusNode()];
@@ -13691,7 +13732,7 @@ class _HomePageState extends State<HomePage> {
         return;
       }
       if (_zone == -1 && _featuredItem != null) {
-        _focusHero();
+        _focusHero(_heroBtn);
       } else if (_zone == 0 || _homeRows.isEmpty) {
         _focusMenu(_menuIdx);
       } else {
@@ -13772,8 +13813,9 @@ class _HomePageState extends State<HomePage> {
   void _scrollRowToCol(String title, int c, bool horizontal) {
     final rc = _rowScroll(title);
     if (!rc.hasClients) return;
-    final step = (horizontal ? horizontalCardWidth : posterCardWidth) + 12.0;
-    final viewW = MediaQuery.of(context).size.width - 216; // menu fixo
+    // Home: todos os cards verticais de 112 (referência), nome embaixo
+    const step = 112.0 + 12.0;
+    final viewW = MediaQuery.of(context).size.width - 76; // menu fixo estreito
     final left = (tvSafeX - 6) + c * step;
     var target = rc.offset;
     if (left < target + 34) target = left - 34;
@@ -13793,20 +13835,23 @@ class _HomePageState extends State<HomePage> {
     _requestFocus(_menuNodes[_menuIdx], token);
   }
 
-  void _focusHero() {
+  void _focusHero([int btn = 0]) {
     _zone = -1;
+    _heroBtn = btn.clamp(0, 1);
     if (_scroll.hasClients && _scroll.offset > 0) _scroll.jumpTo(0);
     final token = ++_focusToken;
-    _heroNode.requestFocus();
-    _requestFocus(_heroNode, token);
+    final node = _heroBtn == 1 ? _heroListNode : _heroNode;
+    node.requestFocus();
+    _requestFocus(node, token);
   }
 
   // Um toque = um item. Sem lock, sem animação empilhada e sem
   // travessia espacial concorrente: este é o único tratador de setas
   // da Home e sempre retorna handled.
   void _syncFromRealFocus() {
-    if (_heroNode.hasFocus) {
+    if (_heroNode.hasFocus || _heroListNode.hasFocus) {
       _zone = -1;
+      _heroBtn = _heroListNode.hasFocus ? 1 : 0;
       return;
     }
     for (var i = 0; i < _menuNodes.length; i++) {
@@ -13832,8 +13877,7 @@ class _HomePageState extends State<HomePage> {
   // diferentes (Continuar 244 x pôster 144): cima/baixo mantém a
   // posição visual, sem pular p/ coluna lembrada antiga.
   int _spatialCol(int fromRow, int fromCol, int toRow) {
-    double step(_HomeRow r) =>
-        (r.horizontal ? horizontalCardWidth : posterCardWidth) + 12.0;
+    double step(_HomeRow r) => 112.0 + 12.0; // Home: card vertical único
     final from = _homeRows[fromRow];
     final to = _homeRows[toRow];
     final centerX = fromCol * step(from) + step(from) / 2;
@@ -13845,13 +13889,14 @@ class _HomePageState extends State<HomePage> {
     TvNav.report(screen: 'home', key: k);
     _syncFromRealFocus();
     final anyFocus = _heroNode.hasFocus ||
+        _heroListNode.hasFocus ||
         _menuNodes.any((n) => n.hasFocus) ||
         _cardNodes.values.any((n) => n.hasFocus);
     if (!anyFocus) {
       // Foco caiu (rebuild/rolagem): a primeira seta recoloca o
       // foco onde a matriz estava, em vez de nao responder.
       if (_zone == -1 && _featuredItem != null) {
-        _focusHero();
+        _focusHero(_heroBtn);
       } else if (_zone == 0 || _homeRows.isEmpty) {
         _focusMenu(_menuIdx);
       } else {
@@ -13868,10 +13913,19 @@ class _HomePageState extends State<HomePage> {
     final left = k == LogicalKeyboardKey.arrowLeft;
     final right = k == LogicalKeyboardKey.arrowRight;
     if (_zone == -1) {
-      // Banner de destaque: esquerda/cima volta ao menu lateral,
-      // baixo/direita entra na primeira fileira (coluna lembrada).
-      if (left || up) _focusMenu(_menuIdx);
-      if ((down || right) && _homeRows.isNotEmpty) {
+      // Destaque: Assistir <-> Minha lista com esquerda/direita;
+      // esquerda no Assistir e cima voltam ao menu; baixo (ou
+      // direita no Minha lista) entra na primeira fileira.
+      if (up) _focusMenu(_menuIdx);
+      if (left) {
+        if (_heroBtn == 1) {
+          _focusHero(0);
+        } else {
+          _focusMenu(_menuIdx);
+        }
+      }
+      if (right && _heroBtn == 0) _focusHero(1);
+      if ((down || (right && _heroBtn == 1)) && _homeRows.isNotEmpty) {
         _focusRow(0, _rowRemembered[_homeRows[0].id] ?? 0);
       }
       return KeyEventResult.handled;
@@ -13934,7 +13988,7 @@ class _HomePageState extends State<HomePage> {
     final rowData = _homeRows[rowIdx];
     final title = rowData.id;
     final list = rowData.items;
-    final horizontal = rowData.horizontal;
+    const horizontal = false;
     if (list.isEmpty) return;
     final c = (col ?? _rowRemembered[title] ?? 0).clamp(0, rowData.cols - 1);
     _zone = 1 + rowIdx; // menu fixo: sem recolher, sem rebuild
@@ -13966,7 +14020,7 @@ class _HomePageState extends State<HomePage> {
         var offset = 0.0;
         for (var i = 0; i < rowIdx; i++) {
           final r = _homeRows[i];
-          offset += _rowHeights[r.id] ?? (r.horizontal ? 194.0 : 258.0);
+          offset += _rowHeights[r.id] ?? 262.0;
         }
         _scroll.jumpTo(offset.clamp(0.0, _scroll.position.maxScrollExtent));
       }
@@ -13979,7 +14033,11 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    _heroDebounce?.cancel();
+    _heroItem.dispose();
+    _heroVersion.dispose();
     _heroNode.dispose();
+    _heroListNode.dispose();
     _exitHintTimer?.cancel();
     _metaRefreshTimer?.cancel();
     _delayedRefreshTimer?.cancel();
@@ -14192,13 +14250,24 @@ class _HomePageState extends State<HomePage> {
   void _cardFocused(String rowId, List<Item> list, int i, int rowIdx,
       {bool horizontal = false}) {
     final title = rowId;
-    // Só registra onde o foco está. Nada de Hero, rede, precache ou
-    // rebuild da Home ao navegar.
     if (topRouteIsPlayer.value || rowIdx < 0) return;
     _zone = 1 + rowIdx;
     _colIdx = i;
     _lastRowTitle = title;
     _rowRemembered[title] = i;
+    // Destaque acompanha o item focado, com debounce de 200 ms e
+    // redesenho só do banner (ValueNotifier), nunca da Home.
+    if (i < list.length) {
+      final it = list[i];
+      _heroDebounce?.cancel();
+      _heroDebounce = Timer(const Duration(milliseconds: 200), () {
+        if (mounted &&
+            !topRouteIsPlayer.value &&
+            _heroItem.value?.key != it.key) {
+          _heroItem.value = it;
+        }
+      });
+    }
   }
 
   void _openSeeAll(_HomeRow r) {
@@ -14220,7 +14289,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _seeAllCard(_HomeRow r, int i, int rowIdx) {
-    final horizontal = r.horizontal;
+    const horizontal = false;
     final total = r.total > 0 ? r.total : (r.fixedItems?.length ?? 0);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
@@ -14232,40 +14301,46 @@ class _HomePageState extends State<HomePage> {
             _cardFocused(r.id, r.items, i, rowIdx, horizontal: horizontal),
         onTap: () => _openSeeAll(r),
         child: SizedBox(
-          width: horizontal ? horizontalCardWidth : posterCardWidth,
-          child: AspectRatio(
-            aspectRatio: horizontal ? 16 / 9 : 2 / 3,
-            child: Container(
-              decoration: BoxDecoration(
-                color: panel,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.grid_view_rounded,
-                        color: Colors.white, size: 34),
-                    const SizedBox(height: 10),
-                    const Text(
-                      'Ver tudo',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 17,
-                        fontWeight: FontWeight.w600,
-                      ),
+          width: 112,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AspectRatio(
+                aspectRatio: 2 / 3,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: panel,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.grid_view_rounded,
+                            color: Colors.white, size: 34),
+                        const SizedBox(height: 10),
+                        const Text(
+                          'Ver tudo',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 17,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        if (total > r.items.length) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            '${AppState.fmtCount(total)} conteúdos',
+                            style: TextStyle(color: muted, fontSize: 13),
+                          ),
+                        ],
+                      ],
                     ),
-                    if (total > r.items.length) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        '${AppState.fmtCount(total)} conteúdos',
-                        style: TextStyle(color: muted, fontSize: 13),
-                      ),
-                    ],
-                  ],
+                  ),
                 ),
               ),
-            ),
+              const SizedBox(height: 40), // alinha com o nome dos cards
+            ],
           ),
         ),
       ),
@@ -14275,7 +14350,10 @@ class _HomePageState extends State<HomePage> {
   Widget row(_HomeRow r, int rowIdx) {
     final title = r.id;
     final list = r.items;
-    final horizontal = r.horizontal;
+    // Referência 2026-12-29: na Home todo card é pôster vertical
+    // com nome embaixo (inclusive Continuar/Ao vivo). Detalhes,
+    // busca e grades fora da Home não mudam.
+    const horizontal = false;
     final live = r.kind == Kind.live;
     if (list.isEmpty) return const SizedBox.shrink();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -14313,7 +14391,7 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
             SizedBox(
-              height: horizontal ? 160 : 226,
+              height: 232,
               child: ListView.builder(
                 controller: _rowScroll(title),
                 scrollDirection: Axis.horizontal,
@@ -14323,8 +14401,7 @@ class _HomePageState extends State<HomePage> {
                 // é exata desde o primeiro frame, então rolar até o
                 // fim (inclusive "Ver tudo") nunca fica curto nem
                 // esconde o card focado fora da margem lateral.
-                itemExtent:
-                    (horizontal ? horizontalCardWidth : posterCardWidth) + 12,
+                itemExtent: 112 + 12,
                 padding: const EdgeInsets.symmetric(horizontal: tvSafeX - 6),
                 // Último card é "Ver tudo": o foco nunca some no fim
                 // da fileira; OK abre a categoria inteira.
@@ -14334,8 +14411,9 @@ class _HomePageState extends State<HomePage> {
                     : Poster(
                         key: ValueKey('$title-${list[i].key}'),
                         item: list[i],
-                        width: posterCardWidth,
+                        width: 112,
                         horizontal: horizontal,
+                        showNameBelow: true,
                         scaleOnFocus: false,
                         focusNode: _cardNode(title, i),
                         ensureVisibleOnFocus: false,
@@ -14423,9 +14501,26 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  // Destaque fixo e fora do foco: não muda ao navegar, não tem
-  // botões e não recebe setas. Serve só como capa da tela inicial.
-  Widget _simpleBanner(Item? it) {
+  // Destaque da Home (referência enviada por Fábio em 2026-12-29):
+  // imagem à direita, título rosa, estrelas/ano, elenco e sinopse
+  // reais à esquerda, Assistir preenchido + Minha lista contornado.
+  // Sem dado, omite — nunca inventa. Redesenha só este banner
+  // (ValueListenableBuilder), nunca a Home inteira.
+  Widget _heroBanner(Item? fallback) {
+    return ValueListenableBuilder<Item?>(
+      valueListenable: _heroItem,
+      builder: (_, focused, __) {
+        final it = focused ?? fallback;
+        return ValueListenableBuilder<int>(
+          valueListenable: _heroVersion,
+          builder: (_, __, ___) => _heroContent(it),
+        );
+      },
+    );
+  }
+
+  Widget _heroContent(Item? it) {
+    const pink = Color(0xFFFF4D6D);
     final message = loadError.isNotEmpty
         ? loadError
         : loading
@@ -14433,211 +14528,325 @@ class _HomePageState extends State<HomePage> {
                 ? loadStage
                 : 'O conteúdo está sendo carregado pela primeira vez, demora mais um pouco…')
             : hasSources
-                ? 'Use o menu acima para Séries, Filmes e Ao vivo, separados por categoria.'
+                ? 'Use o menu ao lado para Séries, Filmes e Ao vivo.'
                 : 'Adicione uma lista em Configurações para ver filmes e séries aqui.';
+    final meta = it == null ? null : MetadataCache.forItem(it);
+    final year = (meta?.year.isNotEmpty ?? false)
+        ? meta!.year
+        : (it?.titleYear.$2 ?? '');
+    final ratingRaw = it == null
+        ? ''
+        : (it.rating.isNotEmpty
+            ? it.rating
+            : (meta?.tmdbRating.isNotEmpty ?? false)
+                ? meta!.tmdbRating
+                : (meta?.imdb.isNotEmpty ?? false)
+                    ? meta!.imdb
+                    : (meta?.rating ?? ''));
+    final rating =
+        double.tryParse(ratingRaw.split('/').first.replaceAll(',', '.'));
+    final cast = meta?.cast ?? '';
+    final director = meta?.director ?? '';
+    final plot =
+        it == null ? '' : (it.plot.isNotEmpty ? it.plot : (meta?.plot ?? ''));
+    final fav = it != null && AppState.isFav(it);
     return RepaintBoundary(
-        child: Container(
-      height: 250,
-      margin: const EdgeInsets.fromLTRB(tvSafeX, 10, tvSafeX, 4),
-      clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        color: panel,
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          if (it != null)
-            ArtworkImage(
-              key: ValueKey('destaque-fixo-${it.key}'),
-              item: it,
-              candidates: AppState.backdropCandidates(it),
-              backdrop: true,
-              fillFrame: true,
-              fallback: const SizedBox.shrink(),
-              cacheWidth: 768,
-              cacheHeight: 432,
-            ),
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.centerLeft,
-                end: Alignment.centerRight,
-                colors: [
-                  overlayScrim.withValues(alpha: 0.94),
-                  overlayScrim.withValues(alpha: 0.55),
-                  overlayScrim.withValues(alpha: 0.10),
-                ],
-                stops: const [0.0, 0.55, 1.0],
+      child: Container(
+        height: 268,
+        margin: const EdgeInsets.fromLTRB(tvSafeX, 10, tvSafeX, 4),
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          color: const Color(0xFF0F1014),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (it != null)
+              Positioned(
+                top: 0,
+                bottom: 0,
+                right: 0,
+                width: 520,
+                child: ArtworkImage(
+                  key: ValueKey('destaque-${it.key}'),
+                  item: it,
+                  candidates: AppState.backdropCandidates(it),
+                  backdrop: true,
+                  fillFrame: true,
+                  fallback: const SizedBox.shrink(),
+                  cacheWidth: 768,
+                  cacheHeight: 432,
+                ),
+              ),
+            // Véu sólido à esquerda (sem gradiente de tela cheia
+            // repintando): texto legível, imagem livre à direita.
+            Positioned(
+              top: 0,
+              bottom: 0,
+              left: 0,
+              width: 560,
+              child: ColoredBox(
+                color: const Color(0xFF0F1014).withValues(alpha: 0.88),
               ),
             ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(28, 22, 28, 22),
-            child: FractionallySizedBox(
-              widthFactor: 0.62,
-              alignment: Alignment.centerLeft,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    it == null ? 'Cinemax' : displayTitleOf(it),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppType.heroTitle(),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    it == null
-                        ? message
-                        : [
-                            it.kind == Kind.series ? 'Série' : 'Filme',
-                            if (it.group.isNotEmpty) it.group,
-                            if (it.rating.isNotEmpty) '★ ${it.rating}',
-                          ].join('  •  '),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppType.overlaySynopsis(),
-                  ),
-                  if (it != null) ...[
-                    const SizedBox(height: 16),
-                    FocusBox(
-                      focusNode: _heroNode,
-                      ensureVisibleOnFocus: false,
-                      onFocus: () {
-                        _zone = -1;
-                      },
-                      onTap: () {
-                        _originRowId = '';
-                        _originItemKey = it.key;
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                              builder: (_) => DetailPage(item: it)),
-                        ).then((_) {
-                          if (mounted) {
-                            setState(() {});
-                            _restoreFocus();
-                          }
-                        });
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 26, vertical: 12),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.play_arrow,
-                                color: Colors.black, size: 24),
-                            SizedBox(width: 8),
-                            Text('Assistir',
-                                style: TextStyle(
-                                    color: Colors.black,
-                                    fontSize: 18,
-                                    fontWeight: FontWeight.w700)),
-                          ],
-                        ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(28, 20, 28, 20),
+              child: FractionallySizedBox(
+                widthFactor: 0.58,
+                alignment: Alignment.centerLeft,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      it == null ? 'Cinemax' : displayTitleOf(it),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 30,
+                        height: 1.1,
+                        fontWeight: FontWeight.w800,
+                        color: pink,
                       ),
                     ),
+                    const SizedBox(height: 8),
+                    if (it == null)
+                      Text(message, style: AppType.overlaySynopsis())
+                    else ...[
+                      Row(
+                        children: [
+                          if (rating != null && rating > 0) ...[
+                            for (var i = 1; i <= 5; i++)
+                              Icon(
+                                rating / 2 >= i - 0.25
+                                    ? Icons.star
+                                    : Icons.star_border,
+                                size: 18,
+                                color: pink,
+                              ),
+                            const SizedBox(width: 8),
+                          ],
+                          Expanded(
+                            child: Text(
+                              [
+                                if (year.isNotEmpty) year,
+                                it.kind == Kind.series
+                                    ? 'Série'
+                                    : it.kind == Kind.live
+                                        ? 'Ao vivo'
+                                        : 'Filme',
+                                if (it.group.isNotEmpty) it.group,
+                              ].join('  •  '),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 14, color: Colors.white70),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (cast.isNotEmpty || director.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          cast.isNotEmpty
+                              ? 'Elenco: $cast'
+                              : 'Direção: $director',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              fontSize: 14, color: Colors.white),
+                        ),
+                      ],
+                      if (plot.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          plot,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppType.overlaySynopsis(),
+                        ),
+                      ],
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          FocusBox(
+                            focusNode: _heroNode,
+                            ensureVisibleOnFocus: false,
+                            onFocus: () {
+                              _zone = -1;
+                              _heroBtn = 0;
+                            },
+                            onTap: () {
+                              _originRowId = '';
+                              _originItemKey = it.key;
+                              if (it.kind == Kind.live) {
+                                pushPlayer(context, item: it).then((_) {
+                                  if (mounted) {
+                                    setState(() {});
+                                    _restoreFocus();
+                                  }
+                                });
+                              } else {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                      builder: (_) => DetailPage(item: it)),
+                                ).then((_) {
+                                  if (mounted) {
+                                    setState(() {});
+                                    _restoreFocus();
+                                  }
+                                });
+                              }
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 30, vertical: 12),
+                              decoration: BoxDecoration(
+                                color: pink,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.play_arrow,
+                                      color: Colors.white, size: 24),
+                                  SizedBox(width: 8),
+                                  Text('Assistir',
+                                      style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 18,
+                                          fontWeight: FontWeight.w700)),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 14),
+                          FocusBox(
+                            focusNode: _heroListNode,
+                            ensureVisibleOnFocus: false,
+                            onFocus: () {
+                              _zone = -1;
+                              _heroBtn = 1;
+                            },
+                            onTap: () {
+                              AppState.toggleFav(it);
+                              _heroVersion.value++;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(AppState.isFav(it)
+                                      ? 'Adicionado à Minha lista'
+                                      : 'Removido da Minha lista'),
+                                  duration: const Duration(seconds: 2),
+                                ),
+                              );
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 24, vertical: 12),
+                              decoration: BoxDecoration(
+                                color: fav
+                                    ? pink.withValues(alpha: 0.22)
+                                    : Colors.transparent,
+                                border: Border.all(color: pink, width: 2),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(fav ? Icons.check : Icons.add,
+                                      color: Colors.white, size: 22),
+                                  const SizedBox(width: 8),
+                                  Text(fav ? 'Na minha lista' : 'Minha lista',
+                                      style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 18,
+                                          fontWeight: FontWeight.w700)),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
-    ));
+    );
   }
 
-  // Menu lateral de largura FIXA (216), sem animacao de
-  // expandir/recolher: a animacao relayoutava banner e fileiras
-  // a cada seta e deixava textos fantasmas repetidos na tela
-  // (ghosting no Fire TV Lite). Rotulos sempre visiveis, fundo
-  // opaco, recorte e repintura isolados; o destaque de cada
-  // item redesenha so o item (ListenableBuilder no FocusNode),
-  // nunca a Home inteira.
+  // Menu lateral ESTREITO e FIXO (76), só ícones (referência
+  // 2026-12-29), sem animação de largura: expandir/recolher
+  // relayoutava banner e fileiras a cada seta e deixava textos
+  // fantasmas no Fire TV Lite (v115). Fundo opaco, recorte e
+  // repintura isolados; destaque redesenha só o item.
   Widget _sideMenu() {
     return RepaintBoundary(
       child: ClipRect(
         child: Container(
-          width: 216,
+          width: 76,
           color: const Color(0xFF0F1014),
-          padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 12),
+          padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 10),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Padding(
-                padding: const EdgeInsets.only(left: 8, bottom: 22),
-                child: Row(children: [
-                  Image.asset('assets/icon.png',
-                      width: 28,
-                      height: 28,
-                      errorBuilder: (_, __, ___) => const Icon(
-                          Icons.movie_outlined,
-                          size: 28,
-                          color: Colors.white)),
-                  const SizedBox(width: 10),
-                  const Text('Cinemax',
-                      style:
-                          TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-                ]),
+                padding: const EdgeInsets.only(bottom: 22),
+                child: Image.asset('assets/icon.png',
+                    width: 34,
+                    height: 34,
+                    errorBuilder: (_, __, ___) => const Icon(
+                        Icons.movie_outlined,
+                        size: 34,
+                        color: Colors.white)),
               ),
               for (var i = 0; i < TopMenu.items.length; i++)
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
+                  padding: const EdgeInsets.only(bottom: 8),
                   child: ListenableBuilder(
                     listenable: _menuNodes[i],
                     builder: (_, __) {
                       final focused = _menuNodes[i].hasFocus;
-                      return InkWell(
-                        focusNode: _menuNodes[i],
-                        canRequestFocus: true,
-                        splashColor: Colors.transparent,
-                        highlightColor: Colors.transparent,
-                        hoverColor: Colors.transparent,
-                        focusColor: Colors.transparent,
-                        borderRadius: BorderRadius.circular(10),
-                        onTap: () => _menuSelect(TopMenu.items[i].$1),
-                        onFocusChange: (v) {
-                          if (v) {
-                            navClick();
-                            _zone = 0;
-                            _menuIdx = i;
-                          }
-                        },
-                        child: Container(
-                          height: 46,
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          decoration: BoxDecoration(
-                            color: focused
-                                ? Colors.white
-                                : (i == 0
-                                    ? Colors.white.withValues(alpha: 0.12)
-                                    : Colors.transparent),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Row(children: [
-                            Icon(TopMenu.items[i].$2,
-                                size: 24,
-                                color: focused ? Colors.black : Colors.white),
-                            const SizedBox(width: 14),
-                            Expanded(
-                              child: Text(TopMenu.items[i].$3,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w600,
-                                      color: focused
-                                          ? Colors.black
-                                          : Colors.white)),
+                      return Semantics(
+                        button: true,
+                        label: TopMenu.items[i].$3,
+                        child: InkWell(
+                          focusNode: _menuNodes[i],
+                          canRequestFocus: true,
+                          splashColor: Colors.transparent,
+                          highlightColor: Colors.transparent,
+                          hoverColor: Colors.transparent,
+                          focusColor: Colors.transparent,
+                          borderRadius: BorderRadius.circular(10),
+                          onTap: () => _menuSelect(TopMenu.items[i].$1),
+                          onFocusChange: (v) {
+                            if (v) {
+                              navClick();
+                              _zone = 0;
+                              _menuIdx = i;
+                            }
+                          },
+                          child: Container(
+                            width: 52,
+                            height: 48,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: focused
+                                  ? Colors.white
+                                  : (i == 0
+                                      ? Colors.white.withValues(alpha: 0.12)
+                                      : Colors.transparent),
+                              borderRadius: BorderRadius.circular(10),
                             ),
-                          ]),
+                            child: Icon(TopMenu.items[i].$2,
+                                size: 26,
+                                color: focused ? Colors.black : Colors.white),
+                          ),
                         ),
                       );
                     },
@@ -14686,14 +14895,13 @@ class _HomePageState extends State<HomePage> {
       rows.add(r);
     }
 
-    addRow(_HomeRow('continuar', 'Continuar assistindo', continueItems,
-        horizontal: true));
+    addRow(_HomeRow('continuar', 'Continuar assistindo', continueItems));
     addRow(_HomeRow('filmes', 'Filmes', movies,
         kind: Kind.movie, total: catalog?.movies.length ?? 0));
     addRow(_HomeRow('series', 'Séries', series,
         kind: Kind.series, total: catalog?.series.length ?? 0));
     addRow(_HomeRow('ao-vivo', 'Ao vivo', live,
-        horizontal: true, kind: Kind.live, total: catalog?.live.length ?? 0));
+        kind: Kind.live, total: catalog?.live.length ?? 0));
     final bestMovies = [
       for (final it in catalog?.trending ?? const <Item>[])
         if (it.kind == Kind.movie) it,
@@ -14716,7 +14924,6 @@ class _HomePageState extends State<HomePage> {
         'cat-${r.$3.index}-${r.$4}',
         r.$1,
         r.$2,
-        horizontal: r.$3 == Kind.live,
         kind: r.$3,
         group: r.$4,
         total: r.$5,
@@ -14921,7 +15128,7 @@ class _HomePageState extends State<HomePage> {
                                   ),
                                 ),
                               ),
-                            _simpleBanner(featured),
+                            _heroBanner(featured),
                             Expanded(
                               child: ListView.builder(
                                 key: _homeListKey,
