@@ -58,14 +58,31 @@ jobs:
           # tema); sem cor de tema em windowBackground
           for d in app/android/app/src/main/res/values app/android/app/src/main/res/values-night; do
             mkdir -p "$d"
+            cat > "$d/colors.xml" <<'COLEOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="primary">#FF4D6D</color>
+          </resources>
+          COLEOF
             cat > "$d/styles.xml" <<'STYEOF'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
               <style name="LaunchTheme" parent="@android:style/Theme.Black.NoTitleBar">
                   <item name="android:windowBackground">@drawable/launch_background</item>
                   <item name="android:windowFullscreen">true</item>
+                  <item name="android:colorPrimary">@color/primary</item>
               </style>
-              <style name="NormalTheme" parent="@android:style/Theme.Black.NoTitleBar">
+              <!-- MyTheme (pedido 2026-12-29): cor primaria rosa do
+                   Cinemax + transicoes de janela com sobreposicao.
+                   NormalTheme herda dele: e o tema que o Flutter
+                   aplica depois da abertura, entao o splash preto
+                   do LaunchTheme continua intacto. -->
+              <style name="MyTheme" parent="@android:style/Theme.Black.NoTitleBar">
+                  <item name="android:colorPrimary">@color/primary</item>
+                  <item name="android:windowAllowReturnTransitionOverlap">true</item>
+                  <item name="android:windowAllowEnterTransitionOverlap">true</item>
+              </style>
+              <style name="NormalTheme" parent="MyTheme">
                   <item name="android:windowBackground">@android:color/black</item>
               </style>
           </resources>
@@ -235,10 +252,15 @@ jobs:
           }
           KOTEOF
           sed -i 's|<category android:name="android.intent.category.LAUNCHER"/>|&<category android:name="android.intent.category.LEANBACK_LAUNCHER"/>|' $M
-          # banner da Fire TV + ícone do Cinemax no manifesto
-          if [ -f assets/banner.png ]; then
-            sed -i 's|<application |<application android:banner="@drawable/banner" |' $M
-          fi
+          # banner da Fire TV + icone do Cinemax no manifesto.
+          # Incondicional: banner.png/ic_launcher sempre existem
+          # (embutidos acima), mesmo sem a pasta assets/ no repo.
+          sed -i 's|<application |<application android:banner="@drawable/banner" |' $M
+          sed -i 's|android:icon="[^"]*"|android:icon="@mipmap/ic_launcher"|' $M
+          grep -q 'android:banner="@drawable/banner"' $M || { echo "ERRO: banner nao aplicado"; exit 1; }
+          grep -q 'android:icon="@mipmap/ic_launcher"' $M || { echo "ERRO: icone nao aplicado"; exit 1; }
+          grep -q 'android.software.leanback' $M || { echo "ERRO: leanback nao aplicado"; exit 1; }
+          grep -q 'android.hardware.touchscreen' $M || { echo "ERRO: touchscreen nao aplicado"; exit 1; }
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "Assinatura fixa: secrets encontrados, assinando release com a chave do Cinemax."
             printf '%s' "$KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 -d > app/android/cinecasa-release.keystore
