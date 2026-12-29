@@ -3721,8 +3721,9 @@ Future<void>? _fullCacheSaving;
 Future<void> saveFullCatalogCache(
   Source s,
   List<Item> items,
-  String fingerprint,
-) {
+  String fingerprint, {
+  bool complete = true,
+}) {
   final previous = _fullCacheSaving;
   final future = () async {
     if (previous != null) {
@@ -3792,6 +3793,7 @@ Future<void> saveFullCatalogCache(
         'bytes': size,
         'savedAt': now,
         'checkedAt': now,
+        'complete': complete,
       });
       await _pruneFullCaches(dir, keep: dest.path);
     } catch (_) {
@@ -3890,7 +3892,7 @@ Future<(Catalog, String)> _decodeFullCacheFile(
 
 /// Tenta abrir pelo catálogo completo salvo. null = não há ou
 /// está corrompido (apaga e quem chama recarrega sem travar).
-Future<Catalog?> loadFullCatalogCache(Source s) async {
+Future<(Catalog, bool)?> loadFullCatalogCache(Source s) async {
   try {
     final dir = await _fullCacheDir();
     if (dir == null) return null;
@@ -3911,7 +3913,9 @@ Future<Catalog?> loadFullCatalogCache(Source s) async {
     meta['source'] = s.id;
     meta['owner'] = _fullCacheOwner(s);
     _saveFullCacheMeta(key, meta);
-    return catalog;
+    // Cache salvo com aviso menor (ex.: uma categoria falhou)
+    // abre igual; 'complete' diz se ainda falta completar atrás.
+    return (catalog, meta['complete'] != false);
   } on TimeoutException {
     return null; // lento não é corrompido: mantém p/ a próxima
   } catch (_) {
@@ -3992,6 +3996,14 @@ void scheduleProviderCheck({Duration? delay}) {
       return;
     }
     if (!PlayerSettings.autoCatalog) {
+      scheduleProviderCheck();
+      return;
+    }
+    // Só baixa se a conferência venceu (12 h) ou o catálogo está
+    // incompleto E vencido: o timer de 10 min pós-abertura não
+    // pode virar download completo a cada entrada no app.
+    final due = enabledSources().any(providerCheckDue);
+    if (!due) {
       scheduleProviderCheck();
       return;
     }
@@ -4730,25 +4742,9 @@ Future<void> _loadSourceItems(
     if (prefs.containsKey('cache_${s.id}')) {
       unawaited(prefs.remove('cache_${s.id}'));
     }
-    // Catálogo COMPLETO salvo no aparelho: abre direto completo
-    // (contagem cheia na hora), sem baixar nem montar de novo.
-    // A conferência de novidade do provedor roda atrás.
-    if (previous.isEmpty) {
-      stage('Abrindo lista completa salva…');
-      final full = await loadFullCatalogCache(s);
-      if (full != null && requestId == _loadSeq) {
-        AppState.setCatalog(full);
-        AppState.catalogComplete = true;
-        AppState.loadedSourceId = s.id;
-        AppState.sourceItems[s.id] = AppState.items;
-        AppState.sourceComplete[s.id] = true;
-        showingStale = true;
-        stage('Lista completa salva');
-      }
-    }
     // stale-while-revalidate: mesmo no "Atualizar" (force), abre com
     // o cache válido e atualiza atrás — tela nunca fica vazia
-    if (previous.isEmpty && !showingStale) {
+    if (previous.isEmpty) {
       final cached = prefs.getString(cacheKey);
       if (cached != null) {
         if (cached.length > 10 * 1024 * 1024) {
@@ -4776,15 +4772,32 @@ Future<void> _loadSourceItems(
         }
       }
     }
+    // Catálogo COMPLETO salvo no aparelho: abre direto completo
+    // (contagem cheia), sem baixar nem montar de novo. Vem depois
+    // do cache enxuto só p/ a tela aparecer na hora enquanto o
+    // completo decodifica atrás.
+    if (previous.isEmpty) {
+      stage('Abrindo lista completa salva…');
+      final full = await loadFullCatalogCache(s);
+      if (full != null && requestId == _loadSeq) {
+        AppState.setCatalog(full.$1);
+        AppState.catalogComplete = full.$2;
+        AppState.loadedSourceId = s.id;
+        AppState.sourceItems[s.id] = AppState.items;
+        AppState.sourceComplete[s.id] = full.$2;
+        showingStale = true;
+        stage('Lista completa salva');
+      }
+    }
     // Só pula a rede se o catálogo já está completo. Cache enxuto
     // (incompleto) completa uma vez mesmo em modo seguro/auto off:
     // senão categorias ficam para sempre com poucos itens.
     // Completo salvo e conferência ainda não vencida: nem toca
     // na rede. Vencida, a conferência de novidade roda atrás.
-    if (showingStale &&
-        !force &&
-        AppState.catalogComplete &&
-        (!refresh || !providerCheckDue(s))) {
+    // Abertura (refresh=false) com catálogo salvo nunca baixa:
+    // entra direto no salvo. Fundo só baixa com conferência
+    // vencida; manual (force) sempre pode.
+    if (showingStale && !force && (!refresh || !providerCheckDue(s))) {
       scheduleProviderCheck();
       return;
     }
@@ -4986,9 +4999,12 @@ Future<void> _loadSourceItems(
     // novidade): não substitui o catálogo nem redesenha a tela,
     // só renova a hora da conferência. Conteúdo novo (ou lista
     // trocada) cai no caminho normal e é salvo completo.
-    String? fingerprint;
-    if (warnings.isEmpty) {
-      fingerprint = await catalogFingerprint(items);
+    // Fingerprint sempre: mesmo com aviso menor o catálogo é
+    // salvo completo no aparelho. Antes, qualquer aviso (ex.:
+    // uma categoria que falhou) impedia salvar — e toda abertura
+    // baixava a lista inteira de novo.
+    final fingerprint = await catalogFingerprint(items);
+    {
       if (background &&
           !force &&
           showingStale &&
@@ -5029,12 +5045,11 @@ Future<void> _loadSourceItems(
       AppState.loadWarning =
           'Lista atualizada em parte: ${warnings.join('; ')}.';
     }
-    // Catálogo completo salvo no aparelho: a próxima abertura
-    // entra direto completa. Só grava completo de verdade —
-    // parcial preservado nunca sobrescreve o salvo.
-    if (AppState.catalogComplete && fingerprint != null) {
-      await saveFullCatalogCache(s, AppState.items,
-          fingerprint); // garante 1ª vez salva antes de seguir
+    // Catálogo salvo no aparelho (completo ou com aviso menor):
+    // a próxima abertura entra direto nele, sem baixar de novo.
+    {
+      await saveFullCatalogCache(s, AppState.items, fingerprint,
+          complete: AppState.catalogComplete);
       scheduleProviderCheck();
     }
     // cache enxuto p/ a próxima abertura imediata (escolhido no
@@ -5071,9 +5086,7 @@ Future<void> _loadSourceItems(
   } finally {
     if (requestId == _loadSeq) {
       AppState.loading = false;
-      AppState.loadStageLabel.value = AppState.catalogComplete
-          ? ''
-          : 'Carregando lista completa… ${AppState.countsLabel}';
+      AppState.loadStageLabel.value = '';
     }
   }
 }
@@ -5246,6 +5259,12 @@ Future<bool> _runCatalogComplete({bool force = false}) {
 void ensureCatalogComplete({Duration delay = Duration.zero}) {
   if (enabledSources().isEmpty) return;
   if (AppState.catalogComplete || _completeFuture != null) return;
+  // Já há catálogo salvo e a conferência não venceu: não fica
+  // tentando completar a cada abertura (regra dele: só carrega
+  // de novo com conteúdo novo ou no botão manual).
+  if (AppState.items.isNotEmpty && !enabledSources().any(providerCheckDue)) {
+    return;
+  }
   final due = DateTime.now().add(delay);
   // Pedido mais urgente (abrir Filmes/Busca) antecipa o timer que
   // já estava armado p/ depois, em vez de ser ignorado.
@@ -13816,6 +13835,12 @@ class _HomePageState extends State<HomePage> {
   // (era 112 na v118), passo 144 com o respiro do foco.
   static const _posterW = 132.0;
   static const _posterStep = _posterW + 12.0;
+  // Altura EXATA de cada fileira (título 44 + cards 288): a
+  // rolagem vertical vira aritmética, sem medir fileira montada
+  // nem estimar altura. Era a estimativa/medição de fileira
+  // reciclada que dessincronizava foco e rolagem na subida longa
+  // (descia até o fim, mas não voltava; no meio, tela vazia).
+  static const _rowExtent = 332.0;
   int _zone = 1, _topIdx = 1, _heroIdx = 0, _chipIdx = 0, _colIdx = 0;
   // Barra: 0 logo/Início, 1 Filmes, 2 Séries, 3 Ao vivo,
   // 4 Buscar, 5 Minha lista, 6 Perfil, 7 Configurações.
@@ -13835,10 +13860,12 @@ class _HomePageState extends State<HomePage> {
   final _cardNodes = <String, FocusNode>{};
   final _rowScrolls = <String, ScrollController>{};
   final _rowRemembered = <String, int>{};
-  final _rowKeys = <String, GlobalKey>{};
-  final _rowHeights = <String, double>{};
   final _homeListKey = GlobalKey();
   int _focusToken = 0;
+  // Nó que a matriz mandou focar e ainda está montando: enquanto
+  // ele não pousa, a matriz é a verdade — sincronizar de volta
+  // p/ o card antigo fazia segurar a seta travar na mesma fileira.
+  FocusNode? _pendingNode;
   DateTime? _lastArrowAt;
   List<_HomeRow> _homeRows = const [];
   String _lastRowTitle = '';
@@ -13875,6 +13902,29 @@ class _HomePageState extends State<HomePage> {
   Timer? _delayedWorkTimer;
 
   FocusNode _chipNode(int i) => _chipNodes.putIfAbsent(i, FocusNode.new);
+
+  // Altura exata do cabeçalho (destaques + chips), p/ a conta da
+  // rolagem vertical não depender de medição.
+  double get _headerExtent =>
+      (_featuredItems.isEmpty ? 162.0 : 216.0) + (_chips.isEmpty ? 0.0 : 54.0);
+
+  // Rola a Home até a fileira ficar INTEIRA na tela, por conta
+  // exata (cabeçalho + fileiras de altura fixa). Sem salto p/ o
+  // topo, sem depender de fileira montada/reciclada.
+  void _scrollHomeToRow(int rowIdx) {
+    if (!_scroll.hasClients) return;
+    final pos = _scroll.position;
+    final rowTop = _headerExtent + rowIdx * _rowExtent;
+    final rowBottom = rowTop + _rowExtent;
+    var target = pos.pixels;
+    if (rowTop < target + 6) {
+      target = rowTop - 6;
+    } else if (rowBottom > target + pos.viewportDimension - 6) {
+      target = rowBottom - pos.viewportDimension + 6;
+    }
+    final clamped = target.clamp(0.0, pos.maxScrollExtent);
+    if ((clamped - pos.pixels).abs() > 0.5) _scroll.jumpTo(clamped);
+  }
 
   bool get _anyHomeFocus =>
       _topNodes.any((n) => n.hasFocus) ||
@@ -13962,8 +14012,6 @@ class _HomePageState extends State<HomePage> {
   ScrollController _rowScroll(String title) =>
       _rowScrolls.putIfAbsent(title, ScrollController.new);
 
-  GlobalKey _rowKey(String title) => _rowKeys.putIfAbsent(title, GlobalKey.new);
-
   // Destino lazy pode não estar montado no frame da seta: tenta de
   // novo por alguns frames. Token novo (segurar seta) cancela o
   // destino anterior, então o foco nunca volta para trás.
@@ -13980,25 +14028,21 @@ class _HomePageState extends State<HomePage> {
           !(ModalRoute.of(context)?.isCurrent ?? false)) {
         return;
       }
-      // Card de destino ainda não montado (fim da fileira): rola a
-      // fileira de novo a cada tentativa até ele existir, em vez de
-      // desistir com o foco preso no card anterior fora da tela.
-      if (node.context == null && rowId != null && col != null) {
+      // Destino ainda não montado (fileira reciclada na rolagem
+      // longa): rola de novo p/ a posição exata a cada tentativa
+      // até ele existir. Nunca pede foco p/ nó solto da árvore —
+      // era assim que o foco caía no vazio e nenhuma seta
+      // respondia mais (o tratador antigo dependia do foco).
+      if (rowId != null && col != null) {
+        final idx = _homeRows.indexWhere((r) => r.id == rowId);
+        if (idx >= 0) _scrollHomeToRow(idx);
         _scrollRowToCol(rowId, col, horizontal);
       }
       final ctx = node.context;
       if (ctx != null) {
-        // Sem ensureVisible centralizador (brigava com a margem da
-        // fileira e dava um segundo salto): só reaplica a rolagem
-        // calculada da fileira, que já mantém o card visível.
-        if (rowId != null && col != null) {
-          _scrollRowToCol(rowId, col, horizontal);
-        }
         node.requestFocus();
+        if (node.hasFocus && _pendingNode == node) _pendingNode = null;
         if (!rechecked && rowId != null && col != null) {
-          // Um frame depois, com o card montado, a extensão real da
-          // fileira já existe: reaplica a margem p/ o focado (e o
-          // "Ver tudo") ficar inteiro dentro da tela.
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted && token == _focusToken) {
               _scrollRowToCol(rowId, col, horizontal);
@@ -14006,9 +14050,38 @@ class _HomePageState extends State<HomePage> {
           });
         }
       }
-      if (!node.hasFocus && attempt < 30) {
+      if (!node.hasFocus && attempt < 60) {
         _requestFocus(
             node, token, attempt + 1, rowId, col, horizontal, rechecked);
+      } else if (!node.hasFocus && rowId != null) {
+        // Reserva: foca o card montado mais próximo da mesma
+        // fileira; sem nenhum, volta p/ chips/destaques/topo.
+        // Nunca fica sem foco respondendo a nada.
+        final idx = _homeRows.indexWhere((r) => r.id == rowId);
+        var placed = false;
+        if (idx >= 0) {
+          for (var c = 0; c < _homeRows[idx].cols && !placed; c++) {
+            final n = _cardNodes['$rowId#$c'];
+            if (n != null && n.context != null) {
+              _zone = 3 + idx;
+              _colIdx = c;
+              _lastRowTitle = rowId;
+              _rowRemembered[rowId] = c;
+              _pendingNode = n;
+              n.requestFocus();
+              placed = true;
+            }
+          }
+        }
+        if (!placed) {
+          if (_chips.isNotEmpty) {
+            _focusChip(_chipIdx);
+          } else if (_featuredItems.isNotEmpty) {
+            _focusHero(_heroIdx);
+          } else {
+            _focusTop(_topIdx);
+          }
+        }
       }
     });
   }
@@ -14036,7 +14109,10 @@ class _HomePageState extends State<HomePage> {
     _topIdx = i.clamp(0, _topNodes.length - 1);
     if (_scroll.hasClients && _scroll.offset > 0) _scroll.jumpTo(0);
     final token = ++_focusToken;
-    _topNodes[_topIdx].requestFocus();
+    _pendingNode = _topNodes[_topIdx];
+    if (_topNodes[_topIdx].context != null) {
+      _topNodes[_topIdx].requestFocus();
+    }
     _requestFocus(_topNodes[_topIdx], token);
   }
 
@@ -14049,7 +14125,10 @@ class _HomePageState extends State<HomePage> {
     _heroIdx = i.clamp(0, _featuredItems.length - 1);
     if (_scroll.hasClients && _scroll.offset > 0) _scroll.jumpTo(0);
     final token = ++_focusToken;
-    _heroNodes[_heroIdx].requestFocus();
+    _pendingNode = _heroNodes[_heroIdx];
+    if (_heroNodes[_heroIdx].context != null) {
+      _heroNodes[_heroIdx].requestFocus();
+    }
     _requestFocus(_heroNodes[_heroIdx], token);
   }
 
@@ -14077,7 +14156,10 @@ class _HomePageState extends State<HomePage> {
       _chipScroll.jumpTo(target.clamp(0, _chipScroll.position.maxScrollExtent));
     }
     final token = ++_focusToken;
-    _chipNode(_chipIdx).requestFocus();
+    _pendingNode = _chipNode(_chipIdx);
+    if (_chipNode(_chipIdx).context != null) {
+      _chipNode(_chipIdx).requestFocus();
+    }
     _requestFocus(_chipNode(_chipIdx), token);
   }
 
@@ -14097,7 +14179,14 @@ class _HomePageState extends State<HomePage> {
           ? _cardNodes['${_homeRows[_zone - 3].id}#$_colIdx']
           : null,
     };
-    if (expected != null && expected.hasFocus) return true;
+    if (expected != null && expected.hasFocus) {
+      if (_pendingNode == expected) _pendingNode = null;
+      return true;
+    }
+    // Destino ainda montando: a matriz manda. Sem isto, segurar
+    // a seta sincronizava de volta p/ o card antigo e a subida
+    // travava na mesma fileira.
+    if (expected != null && _pendingNode == expected) return true;
     for (var i = 0; i < _topNodes.length; i++) {
       if (_topNodes[i].hasFocus) {
         _zone = 0;
@@ -14132,6 +14221,41 @@ class _HomePageState extends State<HomePage> {
     return false;
   }
 
+  bool _homeKeyHandler(KeyEvent event) {
+    if (event is KeyUpEvent) return false;
+    if (!mounted ||
+        topRouteIsPlayer.value ||
+        !(ModalRoute.of(context)?.isCurrent ?? false)) {
+      return false;
+    }
+    final k = event.logicalKey;
+    if (k == LogicalKeyboardKey.arrowUp ||
+        k == LogicalKeyboardKey.arrowDown ||
+        k == LogicalKeyboardKey.arrowLeft ||
+        k == LogicalKeyboardKey.arrowRight) {
+      // Segurar a seta: repeat rápido demais acumulava e o foco
+      // pulava vários cards no Lite. Toque = um card; segurar
+      // anda card a card, com respiro mínimo entre passos.
+      final now = DateTime.now();
+      if (event is KeyRepeatEvent &&
+          _lastArrowAt != null &&
+          now.difference(_lastArrowAt!) < const Duration(milliseconds: 55)) {
+        return true;
+      }
+      _lastArrowAt = now;
+      return _handleArrow(k) == KeyEventResult.handled;
+    }
+    if (event is! KeyDownEvent) return false;
+    if (k != LogicalKeyboardKey.contextMenu && k != LogicalKeyboardKey.delete) {
+      return false;
+    }
+    if (_lastRowTitle != 'continuar' || _homeRows.isEmpty) return false;
+    final row = _homeRows.where((r) => r.id == 'continuar').firstOrNull;
+    if (row == null || _colIdx >= row.items.length) return false;
+    _removeContinueItem(row.items[_colIdx]);
+    return true;
+  }
+
   KeyEventResult _handleArrow(LogicalKeyboardKey k) {
     TvNav.report(screen: 'home', key: k);
     final synced = _syncFromRealFocus();
@@ -14140,10 +14264,17 @@ class _HomePageState extends State<HomePage> {
       return KeyEventResult.handled;
     }
     if (!synced) {
-      // Foco caiu (rebuild/rolagem): a primeira seta recoloca o
-      // foco onde a matriz estava, em vez de não responder.
-      _restoreFocus();
-      return KeyEventResult.handled;
+      // Foco caiu (fileira reciclada/rebuild): a seta NÃO é
+      // consumida só p/ recolocar — ela move a partir da posição
+      // da matriz (clampada), então cima continua subindo e
+      // baixo continua descendo mesmo sem foco na tela.
+      if (_homeRows.isEmpty) {
+        _zone = _zone.clamp(0, 2);
+      } else if (_zone >= 3) {
+        _zone = 3 + (_zone - 3).clamp(0, _homeRows.length - 1);
+        _colIdx = _colIdx.clamp(0, _homeRows[_zone - 3].cols - 1);
+        _lastRowTitle = _homeRows[_zone - 3].id;
+      }
     }
     final up = k == LogicalKeyboardKey.arrowUp;
     final down = k == LogicalKeyboardKey.arrowDown;
@@ -14326,40 +14457,22 @@ class _HomePageState extends State<HomePage> {
         zone: rowData.title,
         column: c,
         element: c < list.length ? list[c].name : 'Ver tudo');
-    // Vertical: usa a posição/altura reais da fileira quando ela já
-    // está montada; senão estima pelas alturas medidas das outras
-    // (ou pelo layout atual) e o retry abaixo corrige com
-    // ensureVisible assim que o card montar.
-    if (_scroll.hasClients) {
-      final rowCtx = _rowKey(title).currentContext;
-      final listCtx = _homeListKey.currentContext;
-      if (rowCtx != null && listCtx != null) {
-        final rowBox = rowCtx.findRenderObject();
-        final listBox = listCtx.findRenderObject();
-        if (rowBox is RenderBox && listBox is RenderBox) {
-          final dy = rowBox.localToGlobal(Offset.zero).dy -
-              listBox.localToGlobal(Offset.zero).dy;
-          _scroll.jumpTo((_scroll.offset + dy - 6)
-              .clamp(0.0, _scroll.position.maxScrollExtent));
-        }
-      } else {
-        // Cabeçalho (destaques+chips) + fileiras anteriores.
-        var offset = _chips.isEmpty ? 220.0 : 274.0;
-        for (var i = 0; i < rowIdx; i++) {
-          final r = _homeRows[i];
-          offset += _rowHeights[r.id] ?? 330.0;
-        }
-        _scroll.jumpTo(offset.clamp(0.0, _scroll.position.maxScrollExtent));
-      }
-    }
+    // Vertical por conta exata (cabeçalho + altura fixa por
+    // fileira): funciona igual descendo e subindo, com a fileira
+    // montada ou reciclada, sem medir nem estimar.
+    _scrollHomeToRow(rowIdx);
     _scrollRowToCol(title, c, horizontal);
     final token = ++_focusToken;
-    _cardNode(title, c).requestFocus();
+    _pendingNode = _cardNode(title, c);
+    if (_cardNode(title, c).context != null) {
+      _cardNode(title, c).requestFocus();
+    }
     _requestFocus(_cardNode(title, c), token, 0, title, c, horizontal);
   }
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_homeKeyHandler);
     _exitHintTimer?.cancel();
     _metaRefreshTimer?.cancel();
     _delayedRefreshTimer?.cancel();
@@ -14437,6 +14550,11 @@ class _HomePageState extends State<HomePage> {
     // Sem tratador próprio de setas: só a travessia de foco do
     // Flutter, como nos primeiros APKs (um toque = um item).
     metaVersion.addListener(_onMetaVersion);
+    // Dono único das setas da Home, no HardwareKeyboard: recebe
+    // mesmo se o foco cair (card reciclado na rolagem longa).
+    // Antes o tratador era descendente do foco — foco perdido,
+    // nenhuma seta chegava e a Home não subia nem descia.
+    HardwareKeyboard.instance.addHandler(_homeKeyHandler);
     // atualização disponível: checa atrás, sem travar a abertura
     _boot();
   }
@@ -14480,16 +14598,18 @@ class _HomePageState extends State<HomePage> {
         // salvo abre na hora e só confere novidade do provedor
         // atrás, quando a conferência vence (12 h) — conteúdo
         // novo entra sozinho, sem baixar tudo a cada abertura.
-        final checkDue =
-            !AppState.catalogComplete || sources.any(providerCheckDue);
-        if (!checkDue || AppState.catalogComplete) {
-          // Lista completa salva abre e fica: conferência de
-          // novidade só depois de 10 min de uso, sem disputar
-          // abertura/navegação/capas (trava/fechamento no Lite).
-          scheduleProviderCheck(
-              delay: AppState.catalogComplete
-                  ? const Duration(minutes: 10)
-                  : null);
+        final checkDue = sources.any(providerCheckDue);
+        if (!checkDue) {
+          // Lista salva (completa ou com aviso menor) abre e
+          // fica: nada de baixar tudo a cada entrada. Novidade
+          // só quando a conferência vence (12 h), atrás e longe
+          // da abertura; manual continua no botão das
+          // Configurações ("Carregar lista completa agora").
+          scheduleProviderCheck();
+        } else if (AppState.catalogComplete) {
+          // Conferência vencida: só depois de 10 min de uso, sem
+          // disputar abertura/navegação/capas no Lite.
+          scheduleProviderCheck(delay: const Duration(minutes: 10));
         } else
           _delayedRefreshTimer = Timer(const Duration(seconds: 2), () {
             if (!mounted) return;
@@ -14698,40 +14818,40 @@ class _HomePageState extends State<HomePage> {
     const horizontal = false;
     final live = r.kind == Kind.live;
     if (list.isEmpty) return const SizedBox.shrink();
-    if (!_rowHeights.containsKey(title)) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        final box = _rowKey(title).currentContext?.findRenderObject();
-        if (box is RenderBox && box.hasSize) {
-          _rowHeights[title] = box.size.height;
-        }
-      });
-    }
     final shown = min(list.length, 18);
+    // Sem GlobalKey por fileira: na rolagem longa a lista preguiçosa
+    // recicla a fileira e a mesma GlobalKey aparecia duas vezes no
+    // mesmo frame — exceção de build, e a fileira virava a faixa
+    // azul só com "Cinemax" (ErrorWidget) no meio da Home.
     return RepaintBoundary(
-      key: _rowKey(title),
       child: ColoredBox(
         color: opaqueBg,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(tvSafeX, 14, tvSafeX, 2),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      r.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppType.rowTitle(fg),
+            SizedBox(
+              // Título com altura fixa: fileira = 44 + 288 = 332
+              // exatos (conta da rolagem vertical).
+              height: 44,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(tvSafeX, 14, tvSafeX, 2),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        r.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppType.rowTitle(fg),
+                      ),
                     ),
-                  ),
-                  if (r.id == 'continuar')
-                    Text(
-                      'Segure OK p/ remover',
-                      style: TextStyle(fontSize: 13, color: muted),
-                    ),
-                ],
+                    if (r.id == 'continuar')
+                      Text(
+                        'Segure OK p/ remover',
+                        style: TextStyle(fontSize: 13, color: muted),
+                      ),
+                  ],
+                ),
               ),
             ),
             SizedBox(
@@ -14745,7 +14865,7 @@ class _HomePageState extends State<HomePage> {
                 // dele): o foco ampliado não corta nas extremidades.
                 clipBehavior: Clip.none,
                 physics: const ClampingScrollPhysics(),
-                cacheExtent: 288,
+                cacheExtent: 176,
                 // Largura fixa por card: a extensão total da fileira
                 // é exata desde o primeiro frame, então rolar até o
                 // fim (inclusive "Ver tudo") nunca fica curto nem
@@ -14758,7 +14878,7 @@ class _HomePageState extends State<HomePage> {
                 itemBuilder: (_, i) => i >= shown
                     ? _seeAllCard(r, i, rowIdx)
                     : Poster(
-                        key: ValueKey('$title-${list[i].key}'),
+                        key: ValueKey('$title-$i-${list[i].key}'),
                         item: list[i],
                         width: _posterW,
                         horizontal: horizontal,
@@ -15273,7 +15393,7 @@ class _HomePageState extends State<HomePage> {
           scrollDirection: Axis.horizontal,
           clipBehavior: Clip.none,
           physics: const ClampingScrollPhysics(),
-          cacheExtent: 200,
+          cacheExtent: 140,
           padding: const EdgeInsets.symmetric(horizontal: tvSafeX - 6),
           itemCount: _chips.length,
           itemBuilder: (_, i) {
@@ -15290,8 +15410,11 @@ class _HomePageState extends State<HomePage> {
                   _zone = 2;
                   _chipIdx = i;
                 },
-                onTap: () => _focusRow(
-                    chip.$3, _rowRemembered[_homeRows[chip.$3].id] ?? 0),
+                onTap: () {
+                  if (chip.$3 < 0 || chip.$3 >= _homeRows.length) return;
+                  _focusRow(
+                      chip.$3, _rowRemembered[_homeRows[chip.$3].id] ?? 0);
+                },
                 child: Container(
                   width: _chipWidth(chip.$1) - 12,
                   alignment: Alignment.center,
@@ -15539,179 +15662,145 @@ class _HomePageState extends State<HomePage> {
         : (AppState.loadWarning.isNotEmpty
             ? AppState.loadWarning
             : (loadError.isNotEmpty ? loadError : ''));
-    return Focus(
-      canRequestFocus: false,
-      onKeyEvent: (_, event) {
-        if (event is KeyUpEvent) return KeyEventResult.ignored;
-        final k = event.logicalKey;
-        if (k == LogicalKeyboardKey.arrowUp ||
-            k == LogicalKeyboardKey.arrowDown ||
-            k == LogicalKeyboardKey.arrowLeft ||
-            k == LogicalKeyboardKey.arrowRight) {
-          // Segurar a seta: repeat rápido demais acumulava e o foco
-          // pulava vários cards no Lite. Toque = um card; segurar
-          // anda card a card, com respiro mínimo entre passos.
-          final now = DateTime.now();
-          if (event is KeyRepeatEvent &&
-              _lastArrowAt != null &&
-              now.difference(_lastArrowAt!) <
-                  const Duration(milliseconds: 55)) {
-            return KeyEventResult.handled;
-          }
-          _lastArrowAt = now;
-          return _handleArrow(k);
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        // Escada do Voltar: fileira distante -> menu/topo primeiro;
+        // só no menu o Voltar 2x sai do app.
+        if (_zone != 0) {
+          _exitArmedAt = null;
+          if (_showExitHint) setState(() => _showExitHint = false);
+          _focusTop(_topIdx);
+          return;
         }
-        if (event is! KeyDownEvent) return KeyEventResult.ignored;
-        if (k != LogicalKeyboardKey.contextMenu &&
-            k != LogicalKeyboardKey.delete) {
-          return KeyEventResult.ignored;
-        }
-        if (_lastRowTitle != 'continuar' || _homeRows.isEmpty) {
-          return KeyEventResult.ignored;
-        }
-        final row = _homeRows.where((r) => r.id == 'continuar').firstOrNull;
-        if (row == null || _colIdx >= row.items.length) {
-          return KeyEventResult.ignored;
-        }
-        _removeContinueItem(row.items[_colIdx]);
-        return KeyEventResult.handled;
-      },
-      child: PopScope(
-        canPop: false,
-        onPopInvokedWithResult: (didPop, _) {
-          if (didPop) return;
-          // Escada do Voltar: fileira distante -> menu/topo primeiro;
-          // só no menu o Voltar 2x sai do app.
-          if (_zone != 0) {
-            _exitArmedAt = null;
-            if (_showExitHint) setState(() => _showExitHint = false);
-            _focusTop(_topIdx);
-            return;
-          }
-          final now = DateTime.now();
-          if (_exitArmedAt != null &&
-              now.difference(_exitArmedAt!) <= const Duration(seconds: 2)) {
-            _exitHintTimer?.cancel();
-            markCleanExit();
-            SystemNavigator.pop();
-            return;
-          }
-          _exitArmedAt = now;
-          setState(() => _showExitHint = true);
+        final now = DateTime.now();
+        if (_exitArmedAt != null &&
+            now.difference(_exitArmedAt!) <= const Duration(seconds: 2)) {
           _exitHintTimer?.cancel();
-          _exitHintTimer = Timer(const Duration(seconds: 2), () {
-            _exitArmedAt = null;
-            if (mounted) setState(() => _showExitHint = false);
-          });
-        },
-        child: UnderPlayerIsolation(
-          child: Scaffold(
-            backgroundColor: opaqueBg,
-            body: ColoredBox(
-              color: opaqueBg,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _topBar(),
-                  if (_showExitHint)
-                    Padding(
-                      padding:
-                          const EdgeInsets.fromLTRB(tvSafeX, 6, tvSafeX, 2),
-                      child: Center(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 7,
-                          ),
-                          decoration: BoxDecoration(
-                            color: deep,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: const Text(
-                            'Aperte Voltar novamente para sair',
-                            maxLines: 1,
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white,
-                            ),
+          markCleanExit();
+          SystemNavigator.pop();
+          return;
+        }
+        _exitArmedAt = now;
+        setState(() => _showExitHint = true);
+        _exitHintTimer?.cancel();
+        _exitHintTimer = Timer(const Duration(seconds: 2), () {
+          _exitArmedAt = null;
+          if (mounted) setState(() => _showExitHint = false);
+        });
+      },
+      child: UnderPlayerIsolation(
+        child: Scaffold(
+          backgroundColor: opaqueBg,
+          body: ColoredBox(
+            color: opaqueBg,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _topBar(),
+                if (_showExitHint)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(tvSafeX, 6, tvSafeX, 2),
+                    child: Center(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: deep,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: const Text(
+                          'Aperte Voltar novamente para sair',
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
                           ),
                         ),
                       ),
                     ),
-                  ValueListenableBuilder<String>(
-                    valueListenable: AppState.loadStageLabel,
-                    builder: (_, stageLabel, __) {
-                      if (stageLabel.isEmpty || loading) {
-                        return const SizedBox.shrink();
-                      }
-                      return Padding(
-                        padding:
-                            const EdgeInsets.fromLTRB(tvSafeX, 4, tvSafeX, 0),
-                        child: Align(
-                          alignment: Alignment.centerRight,
-                          child: Text(
-                            '$stageLabel • ${AppState.countsLabel}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 13, color: muted),
-                          ),
-                        ),
-                      );
-                    },
                   ),
-                  if (statusText.isNotEmpty)
-                    Padding(
+                ValueListenableBuilder<String>(
+                  valueListenable: AppState.loadStageLabel,
+                  builder: (_, stageLabel, __) {
+                    if (stageLabel.isEmpty || loading) {
+                      return const SizedBox.shrink();
+                    }
+                    return Padding(
                       padding:
                           const EdgeInsets.fromLTRB(tvSafeX, 4, tvSafeX, 0),
                       child: Align(
                         alignment: Alignment.centerRight,
                         child: Text(
-                          statusText,
+                          '$stageLabel • ${AppState.countsLabel}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 13, color: muted),
                         ),
                       ),
-                    ),
-                  Expanded(
-                    child: RepaintBoundary(
-                      child: ClipRect(
-                        child: ListView.builder(
-                          key: _homeListKey,
-                          controller: _scroll,
-                          padding: const EdgeInsets.only(bottom: 48),
-                          physics: const ClampingScrollPhysics(),
-                          // Cache moderado: só o que está perto da
-                          // tela existe (Lite).
-                          cacheExtent: 300,
-                          itemCount: 1 +
-                              _homeRows.length +
-                              (_homeRows.isEmpty && hasSources && !loading
-                                  ? 1
-                                  : 0),
-                          itemBuilder: (_, i) {
-                            if (i == 0) {
-                              return Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  _heroCards(),
-                                  _chipsRow(),
-                                ],
-                              );
-                            }
-                            final r = i - 1;
-                            if (r < _homeRows.length) {
-                              return row(_homeRows[r], r);
-                            }
-                            return emptyRow('Filmes e séries');
-                          },
-                        ),
+                    );
+                  },
+                ),
+                if (statusText.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(tvSafeX, 4, tvSafeX, 0),
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: Text(
+                        statusText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 13, color: muted),
                       ),
                     ),
                   ),
-                ],
-              ),
+                Expanded(
+                  child: RepaintBoundary(
+                    child: ClipRect(
+                      child: CustomScrollView(
+                        key: _homeListKey,
+                        controller: _scroll,
+                        physics: const ClampingScrollPhysics(),
+                        // Cache moderado: só o que está perto da
+                        // tela existe (Lite); fileiras fora de
+                        // tela são recicladas e liberam as capas.
+                        cacheExtent: 200,
+                        slivers: [
+                          SliverToBoxAdapter(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                _heroCards(),
+                                _chipsRow(),
+                              ],
+                            ),
+                          ),
+                          // Altura fixa por fileira: extensão
+                          // total exata desde o primeiro frame,
+                          // subir e descer é aritmética — sem
+                          // estimativa que encolhe no caminho e
+                          // deixa a tela vazia/só com o nome.
+                          SliverFixedExtentList(
+                            itemExtent: _rowExtent,
+                            delegate: SliverChildBuilderDelegate(
+                              (_, r) => row(_homeRows[r], r),
+                              childCount: _homeRows.length,
+                            ),
+                          ),
+                          if (_homeRows.isEmpty && hasSources && !loading)
+                            SliverToBoxAdapter(
+                                child: emptyRow('Filmes e séries')),
+                          const SliverToBoxAdapter(child: SizedBox(height: 48)),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
