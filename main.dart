@@ -17,7 +17,13 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
-// Sem painel/conta: listas gerenciadas só no aplicativo.
+// Conta do painel (opcional, caminho a mais): quem já usa com
+// listas locais continua igual, sem login forçado. Quem cria
+// conta (e-mail + senha) recebe a lista que o dono adiciona
+// remotamente no painel, sem a lista aparecer na TV. Só a chave
+// pública (publishable) vai no app; nenhuma chave secreta aqui.
+const supabaseUrl = 'https://hmoqbjxomegfgmpqchte.supabase.co';
+const supabaseAnonKey = 'sb_publishable_gnD2heZONdC61NBkT68Raw_BctXuI1H';
 
 // Cinemax — gradiente azul acinzentado claro da referência
 // enviada pelo Fábio, com texto escuro auditado p/ contraste na TV.
@@ -78,33 +84,82 @@ class AppType {
       );
 }
 
-/// Tema único clean do Cinemax (sem seletor manual nem persistência
-/// de tema): fundo #090b10, superfície #121620, texto #f4f6f9 e
-/// secundário rgba(244,246,249,0.74) em todas as telas. O player é
-/// sempre #000000, fora do tema.
+/// Temas do Cinemax: Preto (padrão, intacto) e Claro manual
+/// (referência 2026-12-29: fundo cinza-azulado claro, painéis
+/// claros arredondados, texto escuro). Troca em Configurações,
+/// salva em theme_id e persiste ao reabrir. Player sempre preto.
 class AppPalette {
-  const AppPalette();
-  final String id = 'clean';
-  final String name = 'Cinemax';
-  final bool isDark = true;
-  final Color bgApp = const Color(0xFF090B10);
-  final Color bgSurface = const Color(0xFF121620);
-  final Color bgSidebar = const Color(0xF2090B10);
-  final Color textPrimary = const Color(0xFFF4F6F9);
-  final Color textMuted = const Color(0xBDF4F6F9); // alpha 0.74
-  final Color deep = const Color(0xFF1B2233);
-  final Color glass = const Color(0x26FFFFFF);
-  final Color scrim = const Color(0xFF090B10);
-  final List<Color> gradient = const [
-    Color(0xFF090B10),
-    Color(0xFF0D1018),
-    Color(0xFF121620),
-  ];
+  const AppPalette({
+    required this.id,
+    required this.name,
+    required this.isDark,
+    required this.bgApp,
+    required this.bgSurface,
+    required this.bgSidebar,
+    required this.textPrimary,
+    required this.textMuted,
+    required this.deep,
+    required this.glass,
+    required this.scrim,
+    required this.gradient,
+  });
+  final String id;
+  final String name;
+  final bool isDark;
+  final Color bgApp;
+  final Color bgSurface;
+  final Color bgSidebar;
+  final Color textPrimary;
+  final Color textMuted;
+  final Color deep;
+  final Color glass;
+  final Color scrim;
+  final List<Color> gradient;
 }
 
-const palette = AppPalette();
+const darkPalette = AppPalette(
+  id: 'preto',
+  name: 'Preto',
+  isDark: true,
+  bgApp: Color(0xFF090B10),
+  bgSurface: Color(0xFF121620),
+  bgSidebar: Color(0xF2090B10),
+  textPrimary: Color(0xFFF4F6F9),
+  textMuted: Color(0xBDF4F6F9),
+  deep: Color(0xFF1B2233),
+  glass: Color(0x26FFFFFF),
+  scrim: Color(0xFF090B10),
+  gradient: [Color(0xFF090B10), Color(0xFF0D1018), Color(0xFF121620)],
+);
+
+const lightPalette = AppPalette(
+  id: 'claro',
+  name: 'Claro',
+  isDark: false,
+  bgApp: Color(0xFFAFC3CE),
+  bgSurface: Color(0xFFDCE7EC),
+  bgSidebar: Color(0xF2AFC3CE),
+  textPrimary: Color(0xFF10233B),
+  textMuted: Color(0xB310233B),
+  deep: Color(0xFFB9CBD5),
+  glass: Color(0x1A10233B),
+  scrim: Color(0xFFAFC3CE),
+  gradient: [Color(0xFF9FB8C6), Color(0xFFB9CBD5), Color(0xFFD3E0E7)],
+);
+
 final darkMode = ValueNotifier<bool>(true);
-bool get isDark => true;
+bool get isDark => darkMode.value;
+AppPalette get palette => isDark ? darkPalette : lightPalette;
+
+/// Foco bem visível nos dois temas, sem azul do sistema: branco
+/// no Preto, azul-marinho bem escuro no Claro.
+Color get focusAccent => isDark ? Colors.white : const Color(0xFF10233B);
+Color get onFocusAccent => isDark ? Colors.black : Colors.white;
+Color get focusFill =>
+    isDark ? const Color(0x22FFFFFF) : const Color(0x2210233B);
+Color get unfocusedFill =>
+    isDark ? const Color(0x14FFFFFF) : const Color(0x1410233B);
+const pinkAccent = Color(0xFFFF4D6D);
 
 /// Som discreto ao navegar (clique do sistema), com opção de desligar
 /// em Configurações. Limitado no tempo p/ segurar a seta não virar
@@ -146,6 +201,17 @@ Color get glass => palette.glass;
 Color get muted => palette.textMuted;
 Color get fg => palette.textPrimary;
 Color get scrim => palette.scrim;
+
+void applySystemBars() {
+  SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle(
+    statusBarColor: isDark ? Colors.black : palette.bgApp,
+    systemNavigationBarColor: isDark ? Colors.black : palette.bgApp,
+    statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+    systemNavigationBarIconBrightness:
+        isDark ? Brightness.light : Brightness.dark,
+  ));
+}
+
 const tvSafeX = 40.0; // área segura lateral consistente (TV)
 
 /// Cards enxutos p/ Fire TV Lite: pôster 2:3 visivelmente menor que
@@ -478,7 +544,11 @@ List<String> titleTagsOf(Item it) {
     }
   }
   final audio = audioLabelOf(it);
-  if (audio != 'Áudio não informado') tags.add(audio);
+  if (it.variants.length > 1 && it.versionsLabel.isNotEmpty) {
+    tags.add(it.versionsLabel);
+  } else if (audio != 'Áudio não informado') {
+    tags.add(audio);
+  }
   if (RegExp(r'\b(4K|UHD|2160P)\b', caseSensitive: false).hasMatch(raw)) {
     tags.add('4K');
   } else if (RegExp(r'\b(FHD|1080P)\b', caseSensitive: false).hasMatch(raw)) {
@@ -507,6 +577,7 @@ class Item {
     this.imdbId = '',
     this.backdrop = '',
     this.sourceId = '',
+    this.variants = const [],
   });
   final String name,
       group,
@@ -520,6 +591,11 @@ class Item {
       imdbId, // tt... quando a lista/Xtream informa (sem scraping)
       backdrop, // arte larga da lista, separada do pôster
       sourceId; // lista dona do item (várias listas ativas)
+  // Versões do MESMO título/episódio (dublado/legendado/dual)
+  // agrupadas num card só; a troca é no player (Versão/Áudio).
+  // Vazio = título sem outra versão. Não vai p/ cache em disco:
+  // o agrupamento é refeito ao montar o catálogo.
+  final List<Item> variants;
   final Kind kind;
   final int season, episode;
   final int added; // unix (Xtream); 0 = lista não informa
@@ -609,6 +685,7 @@ class Item {
         imdbId: imdbId ?? this.imdbId,
         backdrop: backdrop ?? this.backdrop,
         sourceId: sourceId,
+        variants: variants,
       );
 
   Item withSourceId(String id) => sourceId == id
@@ -630,7 +707,52 @@ class Item {
           imdbId: imdbId,
           backdrop: backdrop,
           sourceId: id,
+          variants: variants,
         );
+
+  Item withVariants(List<Item> v) => Item(
+        name: name,
+        group: group,
+        url: url,
+        logo: logo,
+        kind: kind,
+        series: series,
+        season: season,
+        episode: episode,
+        plot: plot,
+        rating: rating,
+        epgId: epgId,
+        xtreamSeriesId: xtreamSeriesId,
+        added: added,
+        imdbId: imdbId,
+        backdrop: backdrop,
+        sourceId: sourceId,
+        variants: v,
+      );
+
+  /// Todas as versões deste título (ele mesmo + as outras).
+  List<Item> get allVersions => variants.isEmpty ? [this] : variants;
+
+  /// Listas (servidores) que têm este mesmo título/episódio/canal.
+  Set<String> get versionSourceIds => {
+        for (final v in allVersions)
+          if (v.sourceId.isNotEmpty) v.sourceId,
+      };
+
+  bool get hasOtherServer => versionSourceIds.length > 1;
+
+  bool get hasAudioVersions =>
+      allVersions.map((e) => e.audioLabel).toSet().length > 1;
+
+  /// "Dublado • Legendado" quando há mais de uma versão.
+  String get versionsLabel {
+    final labels = <String>[];
+    for (final v in allVersions) {
+      final l = v.audioLabel;
+      if (l != 'Áudio não informado' && !labels.contains(l)) labels.add(l);
+    }
+    return labels.join(' • ');
+  }
 
   Map<String, dynamic> toJson() => {
         'n': name,
@@ -770,7 +892,21 @@ List<Source> loadSources() {
 void saveSources(List<Source> s) =>
     prefs.setString('sources', jsonEncode([for (final e in s) e.toJson()]));
 
-List<Source> enabledSources() => loadSources().where((e) => e.enabled).toList();
+List<Source> enabledSources() {
+  final local = loadSources().where((e) => e.enabled).toList();
+  // Lista da conta (painel) entra junto das locais, sem aparecer
+  // em Minhas listas nem exibir URL/credenciais. Só com conta
+  // ativa e dentro da validade (cache offline vale; expirado/
+  // bloqueado sai do catálogo). Sem conta: exatamente como antes.
+  if (RemoteAccount.signedIn && RemoteAccount.active) {
+    final remote = [
+      for (final e in RemoteAccount.remoteSources)
+        if (!local.any((l) => l.id == e.id)) e,
+    ];
+    if (remote.isNotEmpty) return [...remote, ...local];
+  }
+  return local;
+}
 
 /// Migração do painel p/ listas locais: a última lista remota
 /// salva no aparelho vira lista local gerenciável (mesmo id, p/
@@ -2929,28 +3065,30 @@ Future<List<Item>> loadSeriesEpisodesMerged(Item it) async {
   final titleKey = seriesKey(it.series.isNotEmpty ? it.series : it.name);
   final catalog = AppState.catalog;
   final merged = <Item>[];
-  final seen = <String>{};
+  // mesmo episódio em dublado e legendado: um item só, com as
+  // versões dentro (troca no player), sem cortar nenhuma
+  final epVersions = <String, List<Item>>{};
   void addAll(List<Item> eps) {
     for (final e in eps) {
-      if (e.episode > 0 && !seen.add('${e.season}x${e.episode}')) continue;
-      merged.add(e);
+      if (e.episode > 0) {
+        final list = epVersions['${e.season}x${e.episode}'] ??= [];
+        if (!list.any((x) => x.key == e.key)) list.add(e);
+      } else if (!merged.any((x) => x.key == e.key)) {
+        merged.add(e);
+      }
     }
   }
 
-  bool audioOk(Item e) =>
-      e.audioLabel == it.audioLabel ||
-      e.audioLabel == 'Áudio não informado' ||
-      it.audioLabel == 'Áudio não informado';
   String yearOf(Item e) => _yearAnyRe.firstMatch(e.name)?.group(0) ?? '';
 
-  // irmãs Xtream: mesmo título limpo, áudio compatível, mesmo ano
-  // (quando informado) — a aberta primeiro p/ vencer a deduplicação
+  // irmãs Xtream: mesmo título limpo e mesmo ano (quando
+  // informado), TODAS as versões (dublado/legendado/dual e
+  // temporadas separadas) — a aberta primeiro
   final siblings = <Item>[
     if (it.xtreamSeriesId.isNotEmpty) it,
     for (final e in catalog?.seriesEntriesByTitle[titleKey] ?? const <Item>[])
       if (!(e.xtreamSeriesId == it.xtreamSeriesId &&
               e.sourceId == it.sourceId) &&
-          audioOk(e) &&
           (yearOf(e).isEmpty || yearOf(it).isEmpty || yearOf(e) == yearOf(it)))
         e,
   ].take(24).toList();
@@ -2980,10 +3118,14 @@ Future<List<Item>> loadSeriesEpisodesMerged(Item it) async {
     }
   }
   // episódios M3U do catálogo completam o que o Xtream não trouxe
+  // (já vêm agrupados por versão; desmonta p/ reunir com Xtream)
   addAll([
     for (final e in catalog?.episodesBySeries[titleKey] ?? const <Item>[])
-      if (audioOk(e)) e,
+      ...e.allVersions,
   ]);
+  for (final g in epVersions.values) {
+    merged.add(_groupVersions(g));
+  }
   if (merged.isEmpty && primaryError != null) throw primaryError!;
   merged.sort(
     (a, b) => a.season != b.season
@@ -3200,8 +3342,88 @@ class Catalog {
       };
 }
 
+/// Ordem de preferência da versão que abre primeiro no card:
+/// Dual Áudio, Dublado, Legendado, não informado.
+int _audioRank(Item i) => switch (i.audioLabel) {
+      'Dual Áudio' => 0,
+      'Dublado' => 1,
+      'Legendado' => 2,
+      _ => 3,
+    };
+
+/// Agrupa versões do mesmo título/episódio/canal (dublado/
+/// legendado/dual e/ou o mesmo conteúdo vindo de listas
+/// diferentes) num item só, com todas as cópias em
+/// [Item.variants] — nenhuma versão/servidor é cortado do
+/// catálogo; a troca é no player (Versão/Servidor).
+Item _groupVersions(List<Item> group) {
+  final seenKeys = <String>{};
+  group = [
+    for (final e in group)
+      if (seenKeys.add(e.key)) e,
+  ];
+  if (group.length < 2) return group.first;
+  final indexed = <(int, Item)>[
+    for (var i = 0; i < group.length; i++) (i, group[i]),
+  ]..sort((a, b) {
+      final r = _audioRank(a.$2).compareTo(_audioRank(b.$2));
+      return r != 0 ? r : a.$1.compareTo(b.$1);
+    });
+  final versions = [for (final e in indexed) e.$2];
+  var rep = versions.first;
+  // capa boa de qualquer versão fica no card agrupado
+  for (final v in versions.skip(1)) {
+    rep = rep.withArtwork(
+      logo: isBadArtworkUrl(rep.logo, backdrop: false) &&
+              !isBadArtworkUrl(v.logo, backdrop: false)
+          ? v.logo
+          : null,
+      backdrop: isBadArtworkUrl(rep.backdrop, backdrop: true) &&
+              !isBadArtworkUrl(v.backdrop, backdrop: true)
+          ? v.backdrop
+          : null,
+      plot: rep.plot.isEmpty && v.plot.isNotEmpty ? v.plot : null,
+      rating: rep.rating.isEmpty && v.rating.isNotEmpty ? v.rating : null,
+      imdbId: rep.catalogImdbId.isEmpty && v.catalogImdbId.isNotEmpty
+          ? v.catalogImdbId
+          : null,
+    );
+  }
+  return rep.withVariants(versions);
+}
+
+/// Nome da lista dona do item p/ o seletor de servidor: só o
+/// nome que ele deu (ou o nome no painel), nunca URL/credencial.
+String sourceNameOf(Item it) {
+  for (final s in loadSources()) {
+    if (s.id == it.sourceId) return s.name;
+  }
+  for (final s in RemoteAccount.remoteSources) {
+    if (s.id == it.sourceId) return s.name;
+  }
+  return it.sourceId.startsWith('remote_') ? 'Lista do painel' : 'Outra lista';
+}
+
+/// Rótulo da versão no seletor do player; mesmo áudio repetido
+/// (ex.: Dublado HD e Dublado 4K) ganha a qualidade p/ distinguir.
+String versionLabelOf(Item v, List<Item> all) {
+  final base = v.audioLabel;
+  if (all.where((e) => e.audioLabel == base).length < 2) return base;
+  final t = ' ${v.name} ${v.group} '.toUpperCase();
+  final q = RegExp(r'\b(4K|UHD|2160P)\b').hasMatch(t)
+      ? '4K'
+      : RegExp(r'\b(FHD|1080P)\b').hasMatch(t)
+          ? 'Full HD'
+          : RegExp(r'\b(HD|720P)\b').hasMatch(t)
+              ? 'HD'
+              : RegExp(r'\b(SD|480P)\b').hasMatch(t)
+                  ? 'SD'
+                  : '';
+  return q.isEmpty ? '$base (outra fonte)' : '$base $q';
+}
+
 Catalog buildCatalog(List<Item> items) {
-  final liveRaw = <Item>[], movies = <Item>[], seriesRaw = <Item>[];
+  final liveRaw = <Item>[], moviesRaw = <Item>[], seriesRaw = <Item>[];
   final byKey = <String, Item>{};
   final byContentId = <String, Item>{};
   for (final i in items) {
@@ -3211,7 +3433,7 @@ Catalog buildCatalog(List<Item> items) {
       case Kind.live:
         liveRaw.add(i);
       case Kind.movie:
-        movies.add(i);
+        moviesRaw.add(i);
       case Kind.series:
         seriesRaw.add(i);
     }
@@ -3220,22 +3442,94 @@ Catalog buildCatalog(List<Item> items) {
   // entradas do mesmo canal): um card só, preferindo a entrada
   // com logo. Ordem da lista preservada.
   final live = <Item>[];
-  final liveIndexByName = <String, int>{};
+  final liveGroups = <String, List<Item>>{};
+  final liveOrder = <String>[];
   for (final i in liveRaw) {
     final k = seriesKey(i.name);
     if (k.isEmpty) {
       live.add(i);
       continue;
     }
-    final at = liveIndexByName[k];
-    if (at == null) {
-      liveIndexByName[k] = live.length;
-      live.add(i);
-    } else if (live[at].logo.isEmpty && i.logo.isNotEmpty) {
-      live[at] = i;
+    if (!liveGroups.containsKey(k)) liveOrder.add(k);
+    (liveGroups[k] ??= []).add(i);
+  }
+  for (final k in liveOrder) {
+    final g = liveGroups[k]!;
+    final multiSource =
+        g.map((e) => e.sourceId).where((s) => s.isNotEmpty).toSet().length > 1;
+    if (multiSource) {
+      // mesmo canal nas duas listas: um card, troca de servidor
+      // no player quando o sinal falhar
+      live.add(_groupVersions(g));
+    } else {
+      // duplicata na mesma lista: um card, preferindo com logo
+      var best = g.first;
+      for (final i in g.skip(1)) {
+        if (best.logo.isEmpty && i.logo.isNotEmpty) best = i;
+      }
+      live.add(best);
     }
   }
-  final series = dedupeSeries(seriesRaw);
+  // Filmes: dublado/legendado/dual do mesmo título+ano viram um
+  // card só (versões dentro dele, troca no player). Título
+  // diferente não mistura: a chave é o contentId normalizado.
+  final movies = <Item>[];
+  final movieGroups = <String, List<Item>>{};
+  final movieOrder = <String>[];
+  for (final i in moviesRaw) {
+    final k = i.contentId;
+    if (!movieGroups.containsKey(k)) movieOrder.add(k);
+    (movieGroups[k] ??= []).add(i);
+  }
+  for (final k in movieOrder) {
+    final g = movieGroups[k]!;
+    final flat = [for (final e in g) ...e.allVersions];
+    final multiAudio = flat.map((e) => e.audioLabel).toSet().length > 1;
+    final multiSource =
+        flat.map((e) => e.sourceId).where((s) => s.isNotEmpty).toSet().length >
+            1;
+    if (!multiAudio && !multiSource) {
+      movies.addAll(g); // sem outra versão/servidor: como hoje
+    } else {
+      movies.add(_groupVersions(flat));
+    }
+  }
+  // Séries: card único por série (dedupeSeries) e, quando a lista
+  // separa dublado/legendado em entradas próprias (Xtream), os
+  // cards do mesmo título+ano se juntam num só com as versões.
+  final seriesCards = dedupeSeries(seriesRaw);
+  final series = <Item>[];
+  final seriesGroups = <String, List<Item>>{};
+  final seriesOrder = <String>[];
+  String seriesGroupKey(Item i) {
+    final title = seriesKey(i.series.isNotEmpty ? i.series : i.name);
+    final year = _yearAnyRe.firstMatch(i.name)?.group(0) ?? '';
+    return '$title|$year';
+  }
+
+  for (final i in seriesCards) {
+    final k = seriesGroupKey(i);
+    if (!seriesGroups.containsKey(k)) seriesOrder.add(k);
+    (seriesGroups[k] ??= []).add(i);
+  }
+  for (final k in seriesOrder) {
+    final g = seriesGroups[k]!;
+    final known = g
+        .map((e) => e.audioLabel)
+        .where((l) => l != 'Áudio não informado')
+        .toSet();
+    final multiSource =
+        g.map((e) => e.sourceId).where((s) => s.isNotEmpty).toSet().length > 1;
+    if (g.length == 1 || (known.length < 2 && !multiSource)) {
+      series.addAll(g);
+    } else {
+      series.add(_groupVersions(g));
+    }
+  }
+  // identidade estável aponta p/ o card agrupado (Continuar etc.)
+  for (final i in [...movies, ...series]) {
+    if (i.variants.isNotEmpty) byContentId[i.contentId] = i;
+  }
   final byKind = <String, List<Item>>{
     'live': live,
     'movie': movies,
@@ -3250,23 +3544,44 @@ Catalog buildCatalog(List<Item> items) {
     for (final i in e.value) {
       gs.add(i.group);
       (groupItems['$kindIdx|${i.group}'] ??= []).add(i);
+      // versão em outra categoria (ex.: Filmes Legendados): o
+      // mesmo card agrupado aparece lá também, sem duplicar na
+      // mesma fileira nem esvaziar a categoria
+      for (final v in i.variants) {
+        if (v.group == i.group) continue;
+        gs.add(v.group);
+        final list = groupItems['$kindIdx|${v.group}'] ??= [];
+        if (!list.any((e) => e.key == i.key)) list.add(i);
+      }
       final sug = suggested['$kindIdx|${i.group}'] ??= [];
       if (sug.length < 18) sug.add(i);
     }
     groups[e.key] = gs.toList()..sort();
   }
   groups['all'] = const [];
-  // episódios por série, sem duplicatas, ordenados
+  // episódios por série, ordenados; o mesmo episódio em versão
+  // dublada e legendada vira um item só com as versões dentro
   final episodesBySeries = <String, List<Item>>{};
-  final seenEp = <String, Set<String>>{};
+  final epGroups = <String, Map<String, List<Item>>>{};
   for (final e in seriesRaw) {
     if (e.url.isEmpty) continue;
     final k = seriesKey(e.series.isNotEmpty ? e.series : e.name);
-    if (e.episode > 0 && !(seenEp[k] ??= {}).add('${e.season}x${e.episode}')) {
-      continue;
+    if (e.episode > 0) {
+      ((epGroups[k] ??= {})['${e.season}x${e.episode}'] ??= []).add(e);
+    } else {
+      (episodesBySeries[k] ??= []).add(e);
     }
-    (episodesBySeries[k] ??= []).add(e);
   }
+  epGroups.forEach((k, byEp) {
+    final list = episodesBySeries[k] ??= [];
+    for (final g in byEp.values) {
+      final grouped = _groupVersions(g);
+      list.add(grouped);
+      if (grouped.variants.isNotEmpty) {
+        byContentId[grouped.contentId] = grouped;
+      }
+    }
+  });
   for (final list in episodesBySeries.values) {
     list.sort(
       (a, b) => a.season != b.season
@@ -3535,7 +3850,7 @@ Catalog buildCatalog(List<Item> items) {
 
   final cacheSubset = [
     ...cachePick(liveRaw, 600),
-    ...cachePick(movies, 900),
+    ...cachePick(moviesRaw, 900),
     ...cachePick(seriesRaw, 900),
   ];
   final seriesEntriesByTitle = <String, List<Item>>{};
@@ -4070,6 +4385,10 @@ class AppState {
   // lista; o catálogo exibido é a união deduplicada de todas.
   static final Map<String, List<Item>> sourceItems = {};
   static final Map<String, bool> sourceComplete = {};
+  // erro da última tentativa de cada lista (nome da lista + erro
+  // nosso, sem URL/credencial): lista que não carregou aparece
+  // como problema nas Configurações/Home, não some em silêncio
+  static final Map<String, String> sourceLoadErrors = {};
   static Map<String, List<EpgEntry>> epg = {};
   static bool loading = false;
   static String loadWarning = '';
@@ -4143,6 +4462,9 @@ class AppState {
   /// mesmo com várias listas ativas).
   static Source? sourceForItem(Item it) {
     if (it.sourceId.isNotEmpty) {
+      for (final remote in RemoteAccount.remoteSources) {
+        if (remote.id == it.sourceId) return remote;
+      }
       for (final e in loadSources()) {
         if (e.id == it.sourceId) return e;
       }
@@ -4754,15 +5076,22 @@ Future<void> _loadSourceItems(
           try {
             final items = await compute(decodeCache, cached)
                 .timeout(const Duration(seconds: 15));
-            if (items.isNotEmpty && requestId == _loadSeq) {
-              await AppState.setItems(items)
-                  .timeout(const Duration(seconds: 45));
-              AppState.catalogComplete = false; // cache enxuto
-              AppState.loadedSourceId = s.id;
-              AppState.sourceItems[s.id] = AppState.items;
+            if (items.isNotEmpty) {
+              // registra os itens DESTA lista mesmo se outra busca
+              // assumiu a tela: a união não pode perder esta lista
+              AppState.sourceItems[s.id] =
+                  items.map((e) => e.withSourceId(s.id)).toList();
               AppState.sourceComplete[s.id] = false;
               showingStale = true;
-              stage('Atualizando a lista…');
+              if (requestId == _loadSeq) {
+                await AppState.setItems(items)
+                    .timeout(const Duration(seconds: 45));
+                AppState.catalogComplete = false; // cache enxuto
+                AppState.loadedSourceId = s.id;
+                AppState.sourceItems[s.id] =
+                    AppState.items.map((e) => e.withSourceId(s.id)).toList();
+                stage('Atualizando a lista…');
+              }
             }
           } on TimeoutException {
             // cache lento não é cache corrompido: mantém p/ a próxima
@@ -4779,14 +5108,17 @@ Future<void> _loadSourceItems(
     if (previous.isEmpty) {
       stage('Abrindo lista completa salva…');
       final full = await loadFullCatalogCache(s);
-      if (full != null && requestId == _loadSeq) {
-        AppState.setCatalog(full.$1);
-        AppState.catalogComplete = full.$2;
-        AppState.loadedSourceId = s.id;
-        AppState.sourceItems[s.id] = AppState.items;
+      if (full != null) {
+        AppState.sourceItems[s.id] =
+            full.$1.allItems.map((e) => e.withSourceId(s.id)).toList();
         AppState.sourceComplete[s.id] = full.$2;
         showingStale = true;
-        stage('Lista completa salva');
+        if (requestId == _loadSeq) {
+          AppState.setCatalog(full.$1);
+          AppState.catalogComplete = full.$2;
+          AppState.loadedSourceId = s.id;
+          stage('Lista completa salva');
+        }
       }
     }
     // Só pula a rede se o catálogo já está completo. Cache enxuto
@@ -4922,7 +5254,6 @@ Future<void> _loadSourceItems(
       }
     }
     if (result == null) throw lastError ?? 'erro ao baixar a lista';
-    if (requestId != _loadSeq) return; // busca substituída: ignora
     var items = result.catalog.allItems;
     var merged = false;
     if (items.isEmpty) {
@@ -5024,6 +5355,13 @@ Future<void> _loadSourceItems(
       }
     }
     stage('Organizando filmes, séries e canais…');
+    // registra os itens DESTA lista antes de qualquer troca de
+    // tela: busca substituída não apaga esta lista da união
+    AppState.sourceItems[s.id] =
+        items.map((e) => e.withSourceId(s.id)).toList();
+    AppState.sourceComplete[s.id] = warnings.isEmpty;
+    AppState.sourceLoadErrors.remove(s.id);
+    if (requestId != _loadSeq) return; // outra busca assumiu a tela
     if (merged) {
       await AppState.setItems(items).timeout(const Duration(seconds: 360));
     } else {
@@ -5038,7 +5376,8 @@ Future<void> _loadSourceItems(
       ensureCatalogComplete(delay: const Duration(seconds: 10));
     }
     AppState.loadedSourceId = s.id;
-    AppState.sourceItems[s.id] = AppState.items;
+    AppState.sourceItems[s.id] =
+        AppState.items.map((e) => e.withSourceId(s.id)).toList();
     AppState.sourceComplete[s.id] = AppState.catalogComplete;
     prefs.setInt('last_fetch_${s.id}', DateTime.now().millisecondsSinceEpoch);
     if (warnings.isNotEmpty) {
@@ -5096,7 +5435,30 @@ Future<void> _loadSourceItems(
 /// seu cache completo/conferência próprios; erro numa lista não
 /// derruba as outras nem apaga o que já estava salvo dela.
 /// Duplicados entre listas: um só, preferindo capa/logo/backdrop.
+Future<void> _loadAllChain = Future<void>.value();
+
+/// Chamadas simultâneas (abertura + completação + conferência)
+/// rodam em fila, nunca entrelaçadas: o entrelaçamento fazia uma
+/// lista terminar "substituída" e sumir da união.
 Future<void> loadAllEnabledSources({
+  bool force = false,
+  bool refresh = true,
+  bool background = false,
+  void Function(String stage)? onStage,
+  String? onlySourceId,
+}) {
+  final run = _loadAllChain.then((_) => _loadAllEnabledSourcesNow(
+        force: force,
+        refresh: refresh,
+        background: background,
+        onStage: onStage,
+        onlySourceId: onlySourceId,
+      ));
+  _loadAllChain = run.catchError((_) {});
+  return run;
+}
+
+Future<void> _loadAllEnabledSourcesNow({
   bool force = false,
   bool refresh = true,
   bool background = false,
@@ -5124,11 +5486,19 @@ Future<void> loadAllEnabledSources({
   }
   Object? firstError;
   for (final src in loadTargets) {
+    // atualizar/adicionar UMA lista não recarrega as outras que
+    // já estão em memória (cache por lista manda)
+    if (onlySourceId != null &&
+        src.id != onlySourceId &&
+        (AppState.sourceItems[src.id]?.isNotEmpty ?? false)) {
+      continue;
+    }
     try {
       await loadSourceItems(
         src,
         force: force && (onlySourceId == null || src.id == onlySourceId),
-        refresh: refresh,
+        refresh:
+            (onlySourceId == null || src.id == onlySourceId) ? refresh : false,
         background: background,
         onStage: onStage,
       );
@@ -5137,9 +5507,17 @@ Future<void> loadAllEnabledSources({
             AppState.items.map((e) => e.withSourceId(src.id)).toList();
         AppState.sourceComplete[src.id] = AppState.catalogComplete;
       }
+      if (AppState.sourceItems[src.id]?.isNotEmpty ?? false) {
+        AppState.sourceLoadErrors.remove(src.id);
+      } else if (src.enabled) {
+        AppState.sourceLoadErrors[src.id] =
+            'não carregou conteúdo. Toque em Atualizar nesta lista.';
+      }
     } catch (e) {
       firstError ??= e;
       // mantém itens salvos desta lista, se houver; segue as outras
+      // e registra o problema pelo nome da lista (sem credencial)
+      AppState.sourceLoadErrors[src.id] = '$e';
     }
   }
   if (sources.isEmpty) {
@@ -5196,9 +5574,11 @@ Future<void> loadAllEnabledSources({
             ? donor.catalogImdbId
             : null,
       );
-  final byId = <String, Item>{};
+  final copiesById = <String, List<Item>>{};
+  final unionOrder = <String>[];
   for (final src in sources) {
-    for (final it in AppState.sourceItems[src.id] ?? const <Item>[]) {
+    for (final raw in AppState.sourceItems[src.id] ?? const <Item>[]) {
+      final it = raw.withSourceId(src.id);
       // Entrada Xtream de série (temporada cadastrada separada):
       // contentId limpa "Temporada N" e a união descartava as
       // outras temporadas, sobrando só a 1ª. Mantém todas as
@@ -5208,17 +5588,36 @@ Future<void> loadAllEnabledSources({
               it.url.isEmpty
           ? 'xshow|${it.sourceId}|${it.xtreamSeriesId}'
           : '${it.contentId}|${it.audioLabel}';
-      final old = byId[key];
-      if (old == null) {
-        byId[key] = it;
-      } else if (score(it) > score(old)) {
-        byId[key] = donateArtwork(it, old);
-      } else {
-        byId[key] = donateArtwork(old, it);
-      }
+      if (!copiesById.containsKey(key)) unionOrder.add(key);
+      (copiesById[key] ??= []).add(it);
     }
   }
-  final union = byId.values.toList();
+  final union = <Item>[];
+  for (final key in unionOrder) {
+    final copies = copiesById[key]!;
+    if (copies.length == 1) {
+      union.add(copies.first);
+      continue;
+    }
+    // mesmo título em mais de uma lista: um card só, com a cópia
+    // de cada lista dentro (seletor de servidor no player) —
+    // antes a união descartava a outra lista e ela "não aparecia"
+    var winner = copies.first;
+    for (final c in copies.skip(1)) {
+      if (score(c) > score(winner)) winner = donateArtwork(c, winner);
+    }
+    for (final c in copies) {
+      if (!identical(c, winner)) winner = donateArtwork(winner, c);
+    }
+    final multiSource = copies.map((e) => e.sourceId).toSet().length > 1;
+    union.add(multiSource
+        ? winner.withVariants([
+            winner,
+            for (final c in copies)
+              if (!identical(c, winner) && c.key != winner.key) c,
+          ])
+        : winner);
+  }
   if (union.isEmpty && firstError != null) throw firstError;
   await AppState.setItems(union);
   AppState.catalogComplete = complete;
@@ -5237,10 +5636,18 @@ Future<bool>? _completeFuture;
 /// Uma completação por vez: quem pedir de novo (Home, Filmes,
 /// Pesquisa, botão das Configurações) entra na MESMA busca, sem
 /// duplicar download. Retorna true se a lista ficou completa.
+bool get _allSourcesComplete {
+  final sources = enabledSources();
+  return sources.isNotEmpty &&
+      sources.every((e) =>
+          (AppState.sourceComplete[e.id] ?? false) &&
+          (AppState.sourceItems[e.id]?.isNotEmpty ?? false));
+}
+
 Future<bool> _runCatalogComplete({bool force = false}) {
   final running = _completeFuture;
   if (running != null) return running;
-  if (AppState.catalogComplete && !force) return Future.value(true);
+  if (_allSourcesComplete && !force) return Future.value(true);
   final future = () async {
     try {
       await loadAllEnabledSources(force: force, refresh: true);
@@ -5258,7 +5665,9 @@ Future<bool> _runCatalogComplete({bool force = false}) {
 
 void ensureCatalogComplete({Duration delay = Duration.zero}) {
   if (enabledSources().isEmpty) return;
-  if (AppState.catalogComplete || _completeFuture != null) return;
+  // completa é TODAS as listas completas: a flag global da
+  // primeira lista não pode esconder a segunda incompleta
+  if (_allSourcesComplete || _completeFuture != null) return;
   // Já há catálogo salvo e a conferência não venceu: não fica
   // tentando completar a cada abertura (regra dele: só carrega
   // de novo com conteúdo novo ou no botão manual).
@@ -5277,7 +5686,7 @@ void ensureCatalogComplete({Duration delay = Duration.zero}) {
   _completeDueAt = due;
   _completeTimer = Timer(delay, () async {
     _completeDueAt = null;
-    if (AppState.catalogComplete || _completeFuture != null) return;
+    if (_allSourcesComplete || _completeFuture != null) return;
     if (playerPlaying.value || topRouteIsPlayer.value) {
       ensureCatalogComplete(delay: const Duration(seconds: 10));
       return;
@@ -6375,7 +6784,7 @@ class _VisibleFocusState extends State<VisibleFocus> {
           color: Colors.transparent,
           borderRadius: BorderRadius.circular(10),
           border: Border.all(
-            color: focused ? Colors.white : Colors.transparent,
+            color: focused ? focusAccent : Colors.transparent,
             width: 5,
           ),
         ),
@@ -6492,8 +6901,7 @@ class _FocusBoxState extends State<FocusBox> {
           child: Container(
             decoration: widget.tvFocusStyle
                 ? BoxDecoration(
-                    color:
-                        on ? const Color(0x22FFFFFF) : const Color(0x14FFFFFF),
+                    color: on ? focusFill : unfocusedFill,
                     borderRadius: BorderRadius.circular(14),
                     boxShadow: on
                         ? const [
@@ -6509,7 +6917,7 @@ class _FocusBoxState extends State<FocusBox> {
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(
                       width: 5,
-                      color: on ? Colors.white : Colors.transparent,
+                      color: on ? focusAccent : Colors.transparent,
                     ),
                   ),
             // Borda por cima do conteúdo (foreground): fica inteira
@@ -6520,7 +6928,7 @@ class _FocusBoxState extends State<FocusBox> {
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(
                       width: 3,
-                      color: on ? Colors.white : Colors.transparent,
+                      color: on ? focusAccent : Colors.transparent,
                     ),
                   )
                 : null,
@@ -6597,12 +7005,16 @@ class Poster extends StatelessWidget {
     // metadados em 1 linha truncada; áudio desconhecido não entra
     // (nada de "Áudio não informado" repetido em todo card)
     final audio = audioLabelOf(item);
+    final versions = item.variants.length > 1 ? item.versionsLabel : '';
     final metaLine = [
       if (item.kind == Kind.series && item.episode > 0)
         'T${item.season} • E${item.episode}'
       else if (item.group.isNotEmpty)
         item.group,
-      if (audio != 'Áudio não informado') audio,
+      if (versions.isNotEmpty)
+        versions
+      else if (audio != 'Áudio não informado')
+        audio,
     ].join('  •  ');
     Widget fallback() {
       // Sem capa/logo: identidade limpa do título/canal (iniciais +
@@ -6838,8 +7250,8 @@ class Poster extends StatelessWidget {
                               top: 4,
                               right: 4,
                               child: IgnorePointer(
-                                child:
-                                    Icon(Icons.star, color: accent, size: 18),
+                                child: Icon(Icons.star,
+                                    color: pinkAccent, size: 18),
                               ),
                             ),
                           if (prog > 0)
@@ -6853,7 +7265,7 @@ class Poster extends StatelessWidget {
                                   minHeight: 4,
                                   backgroundColor: const Color(0x3310233B),
                                   valueColor:
-                                      const AlwaysStoppedAnimation(accent),
+                                      const AlwaysStoppedAnimation(pinkAccent),
                                 ),
                               ),
                             ),
@@ -6879,34 +7291,31 @@ class Poster extends StatelessWidget {
                     ),
                     SizedBox(
                       height: 18,
-                      child:
-                          (_rating != null && _rating > 0) || _year.isNotEmpty
-                              ? Row(
-                                  children: [
-                                    if (_rating != null && _rating > 0) ...[
-                                      const Icon(Icons.star,
-                                          size: 13, color: Color(0xFFFF4D6D)),
-                                      const SizedBox(width: 3),
-                                      Text(
-                                        _rating.toStringAsFixed(1),
-                                        style: const TextStyle(
-                                            fontSize: 12,
-                                            color: Colors.white70),
-                                      ),
-                                      if (_year.isNotEmpty)
-                                        const Text('  •  ',
-                                            style: TextStyle(
-                                                fontSize: 12,
-                                                color: Colors.white54)),
-                                    ],
-                                    if (_year.isNotEmpty)
-                                      Text(_year,
-                                          style: const TextStyle(
-                                              fontSize: 12,
-                                              color: Colors.white70)),
-                                  ],
-                                )
-                              : null,
+                      child: (_rating != null && _rating > 0) ||
+                              _year.isNotEmpty
+                          ? Row(
+                              children: [
+                                if (_rating != null && _rating > 0) ...[
+                                  const Icon(Icons.star,
+                                      size: 13, color: Color(0xFFFF4D6D)),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    _rating.toStringAsFixed(1),
+                                    style:
+                                        TextStyle(fontSize: 12, color: muted),
+                                  ),
+                                  if (_year.isNotEmpty)
+                                    Text('  •  ',
+                                        style: TextStyle(
+                                            fontSize: 12, color: muted)),
+                                ],
+                                if (_year.isNotEmpty)
+                                  Text(_year,
+                                      style: TextStyle(
+                                          fontSize: 12, color: muted)),
+                              ],
+                            )
+                          : null,
                     ),
                   ],
                 ],
@@ -7125,6 +7534,9 @@ class _PlayerPageState extends State<PlayerPage> {
   // legenda desligada ao abrir cada título: só liga se ele escolher
   // no menu Legenda, e a escolha vale só p/ aquela reprodução
   bool _subUserPicked = false;
+  // troca de versão (dublado/legendado) do mesmo título: mantém a
+  // escolha de legenda feita nesta reprodução
+  bool _preserveSubChoice = false;
   int _subSizeIdx = (prefs.getInt('sub_size') ?? 1).clamp(0, 4);
   int _subColorIdx = (prefs.getInt('sub_color') ?? 0).clamp(0, 5);
   // posição/fonte/estilo/fundo salvos; padrão continua embaixo,
@@ -7950,8 +8362,10 @@ class _PlayerPageState extends State<PlayerPage> {
       _qualityFallbacks = 0;
       _triedAltFormat = false;
       // título novo: legenda volta desligada (reabrir o mesmo título
-      // por erro/qualidade mantém a escolha feita na reprodução)
-      _subUserPicked = false;
+      // por erro/qualidade mantém a escolha feita na reprodução;
+      // trocar a versão dublado/legendado também mantém)
+      if (!_preserveSubChoice) _subUserPicked = false;
+      _preserveSubChoice = false;
     }
     // abertura travada (rede/mídia): recupera uma vez por abertura —
     // desce a qualidade se houver faixa menor, senão cai p/ o erro
@@ -8085,6 +8499,20 @@ class _PlayerPageState extends State<PlayerPage> {
 
   void _goEpisode(Item next, String verb) {
     if (_goingNext || !mounted) return;
+    // assistindo legendado, o próximo episódio abre legendado
+    // (se essa versão existir nele); idem dublado/dual
+    if (next.variants.length > 1) {
+      Item? sameAudio;
+      for (final v in next.variants) {
+        if (v.audioLabel != item.audioLabel || v.key == next.key) continue;
+        if (v.sourceId == item.sourceId) {
+          sameAudio = v;
+          break;
+        }
+        sameAudio ??= v;
+      }
+      if (sameAudio != null) next = sameAudio.withVariants(next.variants);
+    }
     _goingNext = true;
     PlayerRouteGuard.keepOpenForReplacement();
     _teardownOverlays();
@@ -8487,11 +8915,101 @@ class _PlayerPageState extends State<PlayerPage> {
     return 'Faixa $id';
   }
 
-  // Áudio, Legenda e Qualidade numa opção só: ←/→ alterna entre os
-  // três (sem botão "Qualidade" grande competindo nos controles).
+  /// Troca a versão (dublado/legendado/dual) ou o servidor
+  /// (mesmo conteúdo de outra lista) mantendo o ponto onde
+  /// estava e a legenda escolhida, sem sair do player.
+  Future<void> _switchVersion(Item version, {String? sayLabel}) async {
+    if (version.key == item.key) return;
+    _errorToken++; // cancela reconexão pendente da fonte que falhou
+    _saveProgress(forceWrite: true);
+    final posMs = player.state.position.inMilliseconds;
+    final wasPlaying = player.state.playing;
+    setState(() {
+      item = version.withVariants(item.allVersions);
+      retries = 0;
+      error = false;
+    });
+    _preserveSubChoice = true;
+    _say(sayLabel ?? 'Versão: ${versionLabelOf(version, item.allVersions)}');
+    await _open(
+      item,
+      resume: true,
+      resumeMs: posMs > 3000 ? posMs : _lastKnownPosMs,
+    );
+    if (!wasPlaying && mounted && !_closing) {
+      await player.pause();
+    }
+  }
+
+  /// Cópia deste conteúdo em outra lista (mesmo áudio primeiro),
+  /// p/ trocar de servidor quando o vídeo falha/trava.
+  Item? get _otherServerCopy {
+    Item? fallback;
+    for (final v in item.allVersions) {
+      if (v.key == item.key || v.sourceId == item.sourceId) continue;
+      if (v.audioLabel == item.audioLabel) return v;
+      fallback ??= v;
+    }
+    return fallback;
+  }
+
+  Future<void> _switchServer() async {
+    final other = _otherServerCopy;
+    if (other == null) return;
+    await _switchVersion(
+      other,
+      sayLabel: 'Servidor: ${sourceNameOf(other)}',
+    );
+  }
+
+  // Áudio, Versão (quando há dublado/legendado), Legenda e
+  // Qualidade numa opção só: ←/→ alterna entre eles (sem botão
+  // grande competindo nos controles). Sem outra versão, o menu é
+  // exatamente o de antes.
   void _audioSubtitleMenu({int tab = 0}) {
     _menuTab = tab;
-    if (tab == 0) {
+    final hasVersions = item.hasAudioVersions;
+    final hasServers = item.hasOtherServer;
+    if (tab == 11 && hasServers) {
+      // Servidor: mesmo conteúdo em outra lista (troca rápida
+      // quando o vídeo falha/trava, mantendo o ponto)
+      final versions = item.allVersions;
+      final cur = versions.indexWhere((v) => v.key == item.key);
+      _openMenu(
+        'Servidor  (→ Legenda)',
+        [
+          for (final v in versions)
+            '${sourceNameOf(v)}'
+                '${hasVersions ? ' • ${versionLabelOf(v, versions)}' : ''}'
+                '${v.key == item.key ? '  ✓' : ''}',
+        ],
+        (i) async => _switchVersion(
+          versions[i],
+          sayLabel: 'Servidor: ${sourceNameOf(versions[i])}',
+        ),
+        'Este conteúdo só existe nesta lista.',
+        alt: () => _audioSubtitleMenu(tab: 1),
+        initialSel: cur < 0 ? 0 : cur,
+        hint: '↑ ↓ escolher servidor • OK confirmar • Voltar fechar',
+      );
+    } else if (tab == 10 && hasVersions) {
+      final versions = item.allVersions;
+      final cur = versions.indexWhere((v) => v.key == item.key);
+      _openMenu(
+        hasServers ? 'Versão  (→ Servidor)' : 'Versão  (→ Legenda)',
+        [
+          for (final v in versions)
+            '${versionLabelOf(v, versions)}'
+                '${hasServers ? ' • ${sourceNameOf(v)}' : ''}'
+                '${v.key == item.key ? '  ✓' : ''}',
+        ],
+        (i) async => _switchVersion(versions[i]),
+        'Sem outra versão deste título.',
+        alt: () => _audioSubtitleMenu(tab: hasServers ? 11 : 1),
+        initialSel: cur < 0 ? 0 : cur,
+        hint: '↑ ↓ escolher versão • OK confirmar • Voltar fechar',
+      );
+    } else if (tab == 0) {
       final tracks = player.state.tracks.audio
           .where((t) => t.id != 'auto' && t.id != 'no')
           .toList();
@@ -8499,7 +9017,11 @@ class _PlayerPageState extends State<PlayerPage> {
         (t) => t.id == player.state.track.audio.id,
       );
       _openMenu(
-        'Áudio  (→ Legenda)',
+        hasVersions
+            ? 'Áudio  (→ Versão)'
+            : hasServers
+                ? 'Áudio  (→ Servidor)'
+                : 'Áudio  (→ Legenda)',
         tracks.isEmpty
             ? ['Áudio padrão']
             : [for (final t in tracks) _trackLabel(t.title, t.language, t.id)],
@@ -8507,7 +9029,12 @@ class _PlayerPageState extends State<PlayerPage> {
           if (tracks.isNotEmpty) await player.setAudioTrack(tracks[i]);
         },
         'Sem opção de áudio neste vídeo.',
-        alt: () => _audioSubtitleMenu(tab: 1),
+        alt: () => _audioSubtitleMenu(
+            tab: hasVersions
+                ? 10
+                : hasServers
+                    ? 11
+                    : 1),
         initialSel: cur < 0 ? 0 : cur,
       );
     } else if (tab == 1) {
@@ -8751,6 +9278,13 @@ class _PlayerPageState extends State<PlayerPage> {
         _volumeMenu,
         group: 2,
       ),
+      if (item.hasOtherServer)
+        _PlayerAction(
+          Icons.dns_outlined,
+          'Servidor',
+          () => _audioSubtitleMenu(tab: 11),
+          group: 2,
+        ),
       _PlayerAction(
         Icons.subtitles,
         'Legendas',
@@ -8872,13 +9406,22 @@ class _PlayerPageState extends State<PlayerPage> {
       return true;
     }
 
-    // erro final: ←/→ escolhe Tentar de novo/Voltar, OK confirma
-    if (error && retries >= 3) {
-      if (k == LogicalKeyboardKey.arrowLeft ||
-          k == LogicalKeyboardKey.arrowRight) {
-        setState(() => _errorSel = _errorSel == 0 ? 1 : 0);
+    // erro: ←/→ escolhe, OK confirma. Com o mesmo conteúdo em
+    // outra lista, "Trocar de servidor" aparece já na primeira
+    // falha (sem esperar as reconexões nem sair do player).
+    if (error && (retries >= 3 || item.hasOtherServer)) {
+      final options = item.hasOtherServer ? 3 : 2;
+      if (k == LogicalKeyboardKey.arrowLeft) {
+        setState(() => _errorSel = (_errorSel - 1 + options) % options);
+      } else if (k == LogicalKeyboardKey.arrowRight) {
+        setState(() => _errorSel = (_errorSel + 1) % options);
       } else if (isSelect && !repeat) {
-        if (_errorSel == 0) {
+        final sel = _errorSel.clamp(0, options - 1);
+        if (item.hasOtherServer && sel == 0) {
+          unawaited(_switchServer());
+          _showControls();
+        } else if (sel == (item.hasOtherServer ? 1 : 0)) {
+          _errorToken++;
           retries = 0;
           _open(item, resume: true, resumeMs: _lastKnownPosMs);
           _showControls();
@@ -9284,53 +9827,70 @@ class _PlayerPageState extends State<PlayerPage> {
                                 retries < 3
                                     ? 'Sinal caiu. Reconectando... (tentativa $retries de 3)'
                                     : 'Não foi possível tocar este canal/vídeo. Verifique a lista e a internet.',
+                                textAlign: TextAlign.center,
                               ),
+                              if (item.hasOtherServer) ...[
+                                const SizedBox(height: 8),
+                                Text(
+                                  'Este mesmo conteúdo existe em outra '
+                                  'lista. Troque de servidor sem sair '
+                                  'do vídeo, no mesmo ponto.',
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                      color: Colors.white70, fontSize: 14),
+                                ),
+                              ],
                               const SizedBox(height: 14),
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
+                              Wrap(
+                                alignment: WrapAlignment.center,
+                                spacing: 10,
+                                runSpacing: 10,
                                 children: [
-                                  ExcludeFocus(
-                                    child: FilledButton(
-                                      style: FilledButton.styleFrom(
-                                        backgroundColor: _errorSel == 0
-                                            ? accent
-                                            : Colors.white24,
-                                        foregroundColor:
-                                            _errorSel == 0 ? ink : Colors.white,
-                                        side: _errorSel == 0
-                                            ? const BorderSide(
-                                                color: Colors.white,
-                                                width: 2,
-                                              )
-                                            : BorderSide.none,
+                                  for (var i = 0;
+                                      i < (item.hasOtherServer ? 3 : 2);
+                                      i++)
+                                    ExcludeFocus(
+                                      child: FilledButton(
+                                        style: FilledButton.styleFrom(
+                                          backgroundColor: _errorSel == i
+                                              ? accent
+                                              : Colors.white24,
+                                          foregroundColor: _errorSel == i
+                                              ? ink
+                                              : Colors.white,
+                                          side: _errorSel == i
+                                              ? const BorderSide(
+                                                  color: Colors.white,
+                                                  width: 2,
+                                                )
+                                              : BorderSide.none,
+                                        ),
+                                        onPressed: () {
+                                          if (item.hasOtherServer && i == 0) {
+                                            unawaited(_switchServer());
+                                          } else if (i ==
+                                              (item.hasOtherServer ? 1 : 0)) {
+                                            _errorToken++;
+                                            retries = 0;
+                                            _open(item,
+                                                resume: true,
+                                                resumeMs: _lastKnownPosMs);
+                                          } else {
+                                            _closePlayer();
+                                          }
+                                        },
+                                        child: Text(
+                                          item.hasOtherServer && i == 0
+                                              ? 'Trocar de servidor'
+                                              : i ==
+                                                      (item.hasOtherServer
+                                                          ? 1
+                                                          : 0)
+                                                  ? 'Tentar de novo'
+                                                  : 'Voltar',
+                                        ),
                                       ),
-                                      onPressed: () {
-                                        retries = 0;
-                                        _open(item, resume: true);
-                                      },
-                                      child: const Text('Tentar de novo'),
                                     ),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  ExcludeFocus(
-                                    child: FilledButton(
-                                      style: FilledButton.styleFrom(
-                                        backgroundColor: _errorSel == 1
-                                            ? accent
-                                            : Colors.white24,
-                                        foregroundColor:
-                                            _errorSel == 1 ? ink : Colors.white,
-                                        side: _errorSel == 1
-                                            ? const BorderSide(
-                                                color: Colors.white,
-                                                width: 2,
-                                              )
-                                            : BorderSide.none,
-                                      ),
-                                      onPressed: _closePlayer,
-                                      child: const Text('Voltar'),
-                                    ),
-                                  ),
                                 ],
                               ),
                               const SizedBox(height: 8),
@@ -10447,6 +11007,44 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
+  /// Versões disponíveis (dublado/legendado/dual) deste título:
+  /// do card agrupado e dos episódios já carregados.
+  String get _versionsLabel {
+    final labels = <String>[];
+    void add(String l) {
+      if (l != 'Áudio não informado' && !labels.contains(l)) labels.add(l);
+    }
+
+    for (final v in widget.item.allVersions) {
+      add(v.audioLabel);
+    }
+    for (final e in episodes) {
+      for (final v in e.allVersions) {
+        add(v.audioLabel);
+      }
+    }
+    return labels.length < 2 ? '' : labels.join(' • ');
+  }
+
+  /// Servidores (listas) com este mesmo título: só os nomes.
+  String get _serversLabel {
+    final names = <String>[];
+    void add(Item e) {
+      final n = sourceNameOf(e);
+      if (!names.contains(n)) names.add(n);
+    }
+
+    for (final v in widget.item.allVersions) {
+      add(v);
+    }
+    for (final e in episodes) {
+      for (final v in e.allVersions) {
+        add(v);
+      }
+    }
+    return names.length < 2 ? '' : names.join(' • ');
+  }
+
   /// Qualidade anunciada no nome/categoria da lista (nada inventado:
   /// sem etiqueta na fonte, não mostra selo nenhum).
   String get _qualityLabel {
@@ -10675,8 +11273,12 @@ class _DetailPageState extends State<DetailPage> {
             ? '1 temporada'
             : '${seasonKeys.length} temporadas',
       if (_qualityLabel.isNotEmpty) _qualityLabel,
-      if (audioLabelOf(continueEp ?? it) != 'Áudio não informado')
+      if (_versionsLabel.isNotEmpty)
+        'Versões: $_versionsLabel (troque no player)'
+      else if (audioLabelOf(continueEp ?? it) != 'Áudio não informado')
         audioLabelOf(continueEp ?? it),
+      if (_serversLabel.isNotEmpty)
+        'Servidores: $_serversLabel (troque no player)',
     ].join('   ');
     final tabs = [
       if (isSeries) 'Episódios',
@@ -11587,8 +12189,8 @@ class TopMenu extends StatelessWidget {
                     backgroundColor: deep,
                     child: Text(
                       profileName.characters.first.toUpperCase(),
-                      style: const TextStyle(
-                        color: Colors.white,
+                      style: TextStyle(
+                        color: fg,
                         fontSize: 10,
                         fontWeight: FontWeight.w600,
                       ),
@@ -11641,7 +12243,9 @@ class _TopMenuItemState extends State<_TopMenuItem> {
   Widget build(BuildContext context) {
     Theme.of(context);
     final base = widget.overlay ? Colors.white : fg;
-    final color = focused ? const Color(0xFF090B10) : base;
+    final color = focused
+        ? (widget.overlay ? const Color(0xFF090B10) : onFocusAccent)
+        : base;
     return Padding(
       padding: const EdgeInsets.only(right: 6),
       child: InkWell(
@@ -11666,7 +12270,7 @@ class _TopMenuItemState extends State<_TopMenuItem> {
           padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
             color: focused
-                ? Colors.white
+                ? (widget.overlay ? Colors.white : focusAccent)
                 : (widget.selected
                     ? (widget.overlay
                         ? Colors.white.withValues(alpha: 0.18)
@@ -11675,9 +12279,11 @@ class _TopMenuItemState extends State<_TopMenuItem> {
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
               color: focused
-                  ? Colors.white
+                  ? (widget.overlay ? Colors.white : focusAccent)
                   : (widget.selected
-                      ? Colors.white.withValues(alpha: 0.75)
+                      ? (widget.overlay
+                          ? Colors.white.withValues(alpha: 0.75)
+                          : fg.withValues(alpha: 0.65))
                       : Colors.transparent),
               width: focused ? 4 : 1,
             ),
@@ -11824,15 +12430,15 @@ class _CategoryTileState extends State<_CategoryTile> {
           alignment: Alignment.centerLeft,
           padding: const EdgeInsets.symmetric(horizontal: 14),
           decoration: BoxDecoration(
-            color: strong ? Colors.white : panel,
+            color: strong ? focusAccent : panel,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
               // focada: branco sólido; selecionada sem foco: só a
               // borda branca fina (não parece focada)
               color: focused
-                  ? Colors.white
+                  ? focusAccent
                   : widget.selected
-                      ? Colors.white.withValues(alpha: 0.65)
+                      ? fg.withValues(alpha: 0.65)
                       : Colors.transparent,
               width: focused ? 4 : 2,
             ),
@@ -11844,7 +12450,7 @@ class _CategoryTileState extends State<_CategoryTile> {
             style: TextStyle(
               fontSize: 16,
               fontWeight: strong ? FontWeight.w600 : FontWeight.w500,
-              color: strong ? const Color(0xFF090B10) : fg,
+              color: strong ? onFocusAccent : fg,
             ),
           ),
         ),
@@ -13223,13 +13829,13 @@ class _ProfilesPageState extends State<ProfilesPage> {
                             color: deep,
                             borderRadius: BorderRadius.circular(999),
                           ),
-                          child: const Text(
+                          child: Text(
                             'Aperte Voltar novamente para sair',
                             maxLines: 1,
                             style: TextStyle(
                               fontSize: 14,
                               fontWeight: FontWeight.w500,
-                              color: Colors.white,
+                              color: fg,
                             ),
                           ),
                         )
@@ -13314,7 +13920,7 @@ class _ProfileTileState extends State<_ProfileTile> {
                     color: widget.color,
                     shape: BoxShape.circle,
                     border: Border.all(
-                      color: _focused ? accent : Colors.transparent,
+                      color: _focused ? focusAccent : Colors.transparent,
                       width: 5,
                     ),
                     boxShadow: _focused
@@ -13332,10 +13938,10 @@ class _ProfileTileState extends State<_ProfileTile> {
                         ? Icon(Icons.add, size: 58, color: muted)
                         : Text(
                             initial,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 52,
                               fontWeight: FontWeight.w900,
-                              color: Colors.white,
+                              color: fg,
                             ),
                           ),
                   ),
@@ -13835,12 +14441,24 @@ class _HomePageState extends State<HomePage> {
   // (era 112 na v118), passo 144 com o respiro do foco.
   static const _posterW = 132.0;
   static const _posterStep = _posterW + 12.0;
+  // Continuar assistindo volta a ser HORIZONTAL (pedido dele):
+  // card 232x130,5 + respiro do foco; as outras fileiras seguem
+  // pôster vertical 132x198.
+  static const _continueStep = horizontalCardWidth + 12.0;
+  static double _stepFor(String rowId) =>
+      rowId == 'continuar' ? _continueStep : _posterStep;
+  static double _widthFor(String rowId) =>
+      rowId == 'continuar' ? horizontalCardWidth : _posterW;
   // Altura EXATA de cada fileira (título 44 + cards 288): a
   // rolagem vertical vira aritmética, sem medir fileira montada
   // nem estimar altura. Era a estimativa/medição de fileira
   // reciclada que dessincronizava foco e rolagem na subida longa
   // (descia até o fim, mas não voltava; no meio, tela vazia).
   static const _rowExtent = 332.0;
+  // Continuar horizontal é mais baixo: título 44 + cards 164.
+  static const _continueExtent = 208.0;
+  double _extentAt(int i) =>
+      _homeRows[i].id == 'continuar' ? _continueExtent : _rowExtent;
   int _zone = 1, _topIdx = 1, _heroIdx = 0, _chipIdx = 0, _colIdx = 0;
   // Barra: 0 logo/Início, 1 Filmes, 2 Séries, 3 Ao vivo,
   // 4 Buscar, 5 Minha lista, 6 Perfil, 7 Configurações.
@@ -13914,8 +14532,11 @@ class _HomePageState extends State<HomePage> {
   void _scrollHomeToRow(int rowIdx) {
     if (!_scroll.hasClients) return;
     final pos = _scroll.position;
-    final rowTop = _headerExtent + rowIdx * _rowExtent;
-    final rowBottom = rowTop + _rowExtent;
+    var rowTop = _headerExtent;
+    for (var i = 0; i < rowIdx; i++) {
+      rowTop += _extentAt(i);
+    }
+    final rowBottom = rowTop + _extentAt(rowIdx);
     var target = pos.pixels;
     if (rowTop < target + 6) {
       target = rowTop - 6;
@@ -14092,7 +14713,7 @@ class _HomePageState extends State<HomePage> {
   void _scrollRowToCol(String title, int c, bool horizontal) {
     final rc = _rowScroll(title);
     if (!rc.hasClients) return;
-    const step = _posterStep;
+    final step = _stepFor(title);
     final viewW = MediaQuery.of(context).size.width;
     final left = (tvSafeX - 6) + c * step;
     var target = rc.offset;
@@ -14387,9 +15008,10 @@ class _HomePageState extends State<HomePage> {
         }
       }
       if (down && _homeRows.isNotEmpty) {
-        final col = ((chipCenterX(_chipIdx) - tvSafeX) / _posterStep)
-            .round()
-            .clamp(0, _homeRows[0].cols - 1);
+        final col =
+            ((chipCenterX(_chipIdx) - tvSafeX) / _stepFor(_homeRows[0].id))
+                .round()
+                .clamp(0, _homeRows[0].cols - 1);
         firstRow(col);
       }
       return KeyEventResult.handled;
@@ -14407,7 +15029,9 @@ class _HomePageState extends State<HomePage> {
       if (rowIdx == 0) {
         if (_chips.isNotEmpty) {
           // Chip mais próximo acima da coluna atual.
-          final x = tvSafeX + _colIdx * _posterStep + _posterW / 2;
+          final x = tvSafeX +
+              _colIdx * _stepFor(_homeRows[0].id) +
+              _widthFor(_homeRows[0].id) / 2;
           var best = 0;
           var bestDist = double.infinity;
           var cx = tvSafeX - 6;
@@ -14445,7 +15069,7 @@ class _HomePageState extends State<HomePage> {
     final rowData = _homeRows[rowIdx];
     final title = rowData.id;
     final list = rowData.items;
-    const horizontal = false;
+    final horizontal = rowData.id == 'continuar';
     if (list.isEmpty) return;
     final c = (col ?? _rowRemembered[title] ?? 0).clamp(0, rowData.cols - 1);
     _zone = 3 + rowIdx;
@@ -14587,11 +15211,21 @@ class _HomePageState extends State<HomePage> {
           if (mounted) setState(() => loadStage = stage);
         },
       );
-      status = AppState.loadWarning.isNotEmpty
-          ? AppState.loadWarning
-          : sources.length > 1
-              ? '${sources.length} listas carregadas'
-              : '${s.name} carregada';
+      final loadedCount = sources
+          .where((e) => AppState.sourceItems[e.id]?.isNotEmpty ?? false)
+          .length;
+      final failedNames = [
+        for (final e in sources)
+          if (AppState.sourceLoadErrors.containsKey(e.id)) e.name,
+      ];
+      status = failedNames.isNotEmpty
+          ? 'Lista "${failedNames.first}" não carregou. '
+              'Confira em Configurações > Minhas listas.'
+          : AppState.loadWarning.isNotEmpty
+              ? AppState.loadWarning
+              : sources.length > 1
+                  ? '$loadedCount de ${sources.length} listas carregadas juntas'
+                  : '${s.name} carregada';
       if (!force && (PlayerSettings.autoCatalog || !AppState.catalogComplete)) {
         _delayedRefreshTimer?.cancel();
         // Cache enxuto completa logo (2s). Catálogo completo
@@ -14778,13 +15412,12 @@ class _HomePageState extends State<HomePage> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(Icons.grid_view_rounded,
-                            color: Colors.white, size: 34),
+                        Icon(Icons.grid_view_rounded, color: fg, size: 34),
                         const SizedBox(height: 10),
-                        const Text(
+                        Text(
                           'Ver tudo',
                           style: TextStyle(
-                            color: Colors.white,
+                            color: fg,
                             fontSize: 17,
                             fontWeight: FontWeight.w600,
                           ),
@@ -14812,10 +15445,10 @@ class _HomePageState extends State<HomePage> {
   Widget row(_HomeRow r, int rowIdx) {
     final title = r.id;
     final list = r.items;
-    // Referência 2026-12-29: na Home todo card é pôster vertical
-    // com nome embaixo (inclusive Continuar/Ao vivo). Detalhes,
-    // busca e grades fora da Home não mudam.
-    const horizontal = false;
+    // Continuar assistindo: card HORIZONTAL como era antes
+    // (capa 16:9 lista+TMDB, título/progresso sobre a capa).
+    // As outras fileiras: pôster vertical com nome embaixo.
+    final horizontal = r.id == 'continuar';
     final live = r.kind == Kind.live;
     if (list.isEmpty) return const SizedBox.shrink();
     final shown = min(list.length, 18);
@@ -14855,9 +15488,10 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
             SizedBox(
-              // 272 do card + respiro vertical p/ a escala 1.06 e a
-              // borda ficarem inteiras (sem corte no zoom).
-              height: 288,
+              // Vertical: 272 do card + respiro. Continuar
+              // horizontal: 130,5 da capa + respiro. Escala 1.06 e
+              // borda inteiras nos dois (sem corte no zoom).
+              height: horizontal ? 164 : 288,
               child: ListView.builder(
                 controller: _rowScroll(title),
                 scrollDirection: Axis.horizontal,
@@ -14870,7 +15504,7 @@ class _HomePageState extends State<HomePage> {
                 // é exata desde o primeiro frame, então rolar até o
                 // fim (inclusive "Ver tudo") nunca fica curto nem
                 // esconde o card focado fora da margem lateral.
-                itemExtent: _posterStep,
+                itemExtent: _stepFor(title),
                 padding: const EdgeInsets.symmetric(horizontal: tvSafeX - 6),
                 // Último card é "Ver tudo": o foco nunca some no fim
                 // da fileira; OK abre a categoria inteira.
@@ -14880,9 +15514,9 @@ class _HomePageState extends State<HomePage> {
                     : Poster(
                         key: ValueKey('$title-$i-${list[i].key}'),
                         item: list[i],
-                        width: _posterW,
+                        width: _widthFor(title),
                         horizontal: horizontal,
-                        showNameBelow: true,
+                        showNameBelow: !horizontal,
                         scaleOnFocus: true,
                         focusScale: 1.06,
                         tvFocusStyle: true,
@@ -15021,7 +15655,7 @@ class _HomePageState extends State<HomePage> {
                 alignment: Alignment.center,
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 decoration: BoxDecoration(
-                  color: focused ? Colors.white : Colors.transparent,
+                  color: focused ? focusAccent : Colors.transparent,
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: child(focused),
@@ -15037,9 +15671,9 @@ class _HomePageState extends State<HomePage> {
     TextStyle label(bool f) => TextStyle(
           fontSize: 15,
           fontWeight: FontWeight.w600,
-          color: f ? Colors.black : Colors.white,
+          color: f ? onFocusAccent : fg,
         );
-    Color iconColor(bool f) => f ? Colors.black : Colors.white;
+    Color iconColor(bool f) => f ? onFocusAccent : fg;
     final profileName = AppState.profile?.name ?? '';
     return RepaintBoundary(
       child: Container(
@@ -15100,15 +15734,13 @@ class _HomePageState extends State<HomePage> {
                 children: [
                   CircleAvatar(
                     radius: 13,
-                    backgroundColor: f ? Colors.black : deep,
+                    backgroundColor: deep,
                     child: Text(
                       profileName.isEmpty
                           ? '?'
                           : profileName.characters.first.toUpperCase(),
                       style: TextStyle(
-                          color: f ? Colors.white : Colors.white,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700),
+                          color: fg, fontSize: 12, fontWeight: FontWeight.w700),
                     ),
                   ),
                   if (profileName.isNotEmpty) ...[
@@ -15240,19 +15872,18 @@ class _HomePageState extends State<HomePage> {
                       ].join('  •  '),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style:
-                          const TextStyle(fontSize: 13, color: Colors.white70),
+                      style: TextStyle(fontSize: 13, color: muted),
                     ),
                     const SizedBox(height: 6),
                     Text(
                       displayTitleOf(it),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 24,
                         height: 1.12,
                         fontWeight: FontWeight.w800,
-                        color: Colors.white,
+                        color: fg,
                       ),
                     ),
                     const SizedBox(height: 6),
@@ -15262,24 +15893,19 @@ class _HomePageState extends State<HomePage> {
                           const Icon(Icons.star, size: 16, color: pink),
                           const SizedBox(width: 4),
                           Text(rating.toStringAsFixed(1),
-                              style: const TextStyle(
-                                  fontSize: 14, color: Colors.white)),
+                              style: TextStyle(fontSize: 14, color: fg)),
                           if (year.isNotEmpty)
-                            const Text('  •  ',
-                                style: TextStyle(color: Colors.white54)),
+                            Text('  •  ', style: TextStyle(color: muted)),
                         ],
                         if (year.isNotEmpty)
                           Text(year,
-                              style: const TextStyle(
-                                  fontSize: 14, color: Colors.white70)),
+                              style: TextStyle(fontSize: 14, color: muted)),
                         if (fav) ...[
                           const SizedBox(width: 10),
-                          const Icon(Icons.bookmark,
-                              size: 16, color: Colors.white),
+                          Icon(Icons.bookmark, size: 16, color: fg),
                           const SizedBox(width: 4),
-                          const Text('Na minha lista',
-                              style: TextStyle(
-                                  fontSize: 13, color: Colors.white70)),
+                          Text('Na minha lista',
+                              style: TextStyle(fontSize: 13, color: muted)),
                         ],
                       ],
                     ),
@@ -15339,13 +15965,12 @@ class _HomePageState extends State<HomePage> {
             mainAxisAlignment: MainAxisAlignment.center,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('Cinemax',
+              Text('Cinemax',
                   style: TextStyle(
-                      fontSize: 26,
-                      fontWeight: FontWeight.w800,
-                      color: Colors.white)),
+                      fontSize: 26, fontWeight: FontWeight.w800, color: fg)),
               const SizedBox(height: 8),
-              Text(message, style: AppType.overlaySynopsis()),
+              Text(message,
+                  style: TextStyle(fontSize: 13, height: 1.35, color: muted)),
             ],
           ),
         ),
@@ -15428,17 +16053,17 @@ class _HomePageState extends State<HomePage> {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(chip.$2, size: 19, color: Colors.white),
+                      Icon(chip.$2, size: 19, color: fg),
                       const SizedBox(width: 8),
                       Flexible(
                         child: Text(
                           chip.$1,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                               fontSize: 15,
                               fontWeight: FontWeight.w600,
-                              color: Colors.white),
+                              color: fg),
                         ),
                       ),
                     ],
@@ -15515,9 +16140,14 @@ class _HomePageState extends State<HomePage> {
       final movies = catalog?.movies.take(18).toList() ?? const <Item>[];
       final series = catalog?.series.take(18).toList() ?? const <Item>[];
       final live = catalog?.live.take(18).toList() ?? const <Item>[];
-      // Home: Continuar + tipos + TODAS as categorias da lista como
-      // fileiras (12 itens cada + "Ver tudo"), montadas preguiçosas
-      // pela ListView vertical — só as visíveis existem na tela.
+      // Home curta (pedido dele): Continuar assistindo + só umas
+      // CINCO categorias. Critério: Em alta (Melhores filmes) e
+      // Clássicos curadas primeiro, depois as primeiras
+      // categorias reais da lista na prioridade já existente
+      // (Netflix/HBO/Prime/Disney...), completando com gêneros
+      // se faltar. Filmes/Séries/Ao vivo e todas as outras
+      // categorias continuam nas abas e na busca — nada some do
+      // app, só sai da tela inicial (rolagem bem mais curta).
       final rows = <_HomeRow>[];
       final rowIds = <String>{};
       void addRow(_HomeRow r) {
@@ -15526,33 +16156,43 @@ class _HomePageState extends State<HomePage> {
       }
 
       addRow(_HomeRow('continuar', 'Continuar assistindo', continueItems));
-      addRow(_HomeRow('filmes', 'Filmes', movies,
-          kind: Kind.movie, total: catalog?.movies.length ?? 0));
-      addRow(_HomeRow('series', 'Séries', series,
-          kind: Kind.series, total: catalog?.series.length ?? 0));
-      addRow(_HomeRow('ao-vivo', 'Ao vivo', live,
-          kind: Kind.live, total: catalog?.live.length ?? 0));
       final bestMovies = [
         for (final it in catalog?.trending ?? const <Item>[])
           if (it.kind == Kind.movie) it,
       ];
+      final classics = catalog?.classics ?? const <Item>[];
+      var categoryCount = 0;
+      void addCategory(_HomeRow r) {
+        if (categoryCount >= 5 || r.items.isEmpty) return;
+        final before = rows.length;
+        addRow(r);
+        if (rows.length > before) categoryCount++;
+      }
+
       if (bestMovies.length >= 4) {
-        addRow(_HomeRow(
+        addCategory(_HomeRow(
             'melhores-filmes', 'Melhores filmes', bestMovies.take(18).toList(),
             kind: Kind.movie,
             fixedItems: bestMovies,
             total: bestMovies.length));
       }
-      final classics = catalog?.classics ?? const <Item>[];
       if (classics.length >= 4) {
-        addRow(_HomeRow('classicos', 'Clássicos', classics.take(18).toList(),
+        addCategory(_HomeRow(
+            'classicos', 'Clássicos', classics.take(18).toList(),
             fixedItems: classics, total: classics.length));
       }
       final catTitles = <String>{};
       for (final r in catalog?.categoryRows ??
           const <(String, List<Item>, Kind, String, int)>[]) {
-        catTitles.add(seriesKey(r.$4));
-        addRow(_HomeRow(
+        if (categoryCount >= 5) break;
+        final norm = seriesKey(r.$4);
+        // Sem repetir Em alta/Clássicos com outro nome.
+        if ((bestMovies.length >= 4 && norm.contains('melhores')) ||
+            (classics.length >= 4 && norm.contains('classico'))) {
+          continue;
+        }
+        if (!catTitles.add(norm)) continue;
+        addCategory(_HomeRow(
           'cat-${r.$3.index}-${r.$4}',
           r.$1,
           r.$2,
@@ -15561,19 +16201,28 @@ class _HomePageState extends State<HomePage> {
           total: r.$5,
         ));
       }
-      // Gêneros detectados (Fantasia, Família, Aventura...) só quando
-      // a lista não já tem categoria com esse nome.
       for (final r in catalog?.genreRows ?? const <(String, List<Item>)>[]) {
+        if (categoryCount >= 5) break;
         if (catTitles.contains(seriesKey(r.$1))) continue;
-        addRow(_HomeRow('genero-${r.$1}', r.$1, r.$2.take(12).toList(),
+        addCategory(_HomeRow('genero-${r.$1}', r.$1, r.$2.take(12).toList(),
             fixedItems: r.$2, total: r.$2.length));
       }
+      // Lista sem categorias detectadas: não deixa a Home vazia.
+      if (categoryCount == 0) {
+        addRow(_HomeRow('filmes', 'Filmes', movies,
+            kind: Kind.movie, total: catalog?.movies.length ?? 0));
+        addRow(_HomeRow('series', 'Séries', series,
+            kind: Kind.series, total: catalog?.series.length ?? 0));
+        addRow(_HomeRow('ao-vivo', 'Ao vivo', live,
+            kind: Kind.live, total: catalog?.live.length ?? 0));
+      }
       _homeRows = rows;
-      // Chips: categorias reais (Melhores vira "Em alta"), sem
-      // duplicar rótulo, teto de 14 p/ a fileira ficar leve.
+      // Chips: só as categorias presentes na Home (Melhores
+      // vira "Em alta") — nenhum chip morto nem salto p/
+      // fileira inexistente.
       final chips = <(String, IconData, int)>[];
       final chipLabels = <String>{};
-      for (var i = 0; i < rows.length && chips.length < 14; i++) {
+      for (var i = 0; i < rows.length && chips.length < 5; i++) {
         final r = rows[i];
         if (r.id == 'continuar' ||
             r.id == 'filmes' ||
@@ -15712,13 +16361,13 @@ class _HomePageState extends State<HomePage> {
                           color: deep,
                           borderRadius: BorderRadius.circular(999),
                         ),
-                        child: const Text(
+                        child: Text(
                           'Aperte Voltar novamente para sair',
                           maxLines: 1,
                           style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w700,
-                            color: Colors.white,
+                            color: fg,
                           ),
                         ),
                       ),
@@ -15784,8 +16433,11 @@ class _HomePageState extends State<HomePage> {
                           // subir e descer é aritmética — sem
                           // estimativa que encolhe no caminho e
                           // deixa a tela vazia/só com o nome.
-                          SliverFixedExtentList(
-                            itemExtent: _rowExtent,
+                          // Extent exato por fileira (Continuar
+                          // horizontal é mais baixo): subir/descer
+                          // continua aritmética, sem estimativa.
+                          SliverVariedExtentList(
+                            itemExtentBuilder: (r, _) => _extentAt(r),
                             delegate: SliverChildBuilderDelegate(
                               (_, r) => row(_homeRows[r], r),
                               childCount: _homeRows.length,
@@ -16505,6 +17157,18 @@ class _SettingsPageState extends State<SettingsPage> {
     _restoreSettingsFocus();
   }
 
+  /// Conta do painel (opcional): criar/entrar/sair e estado,
+  /// sem sair das Configurações. Voltar restaura o foco aqui.
+  Future<void> _openAccount([String mode = 'menu']) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => AccountPage(initialMode: mode)),
+    );
+    if (!mounted) return;
+    setState(() => sources = loadSources());
+    _restoreSettingsFocus();
+  }
+
   Future<void> _addM3u([Source? s]) async {
     // O link nunca aparece na tela (ele carrega usuário/senha):
     // campo oculto e, ao editar, vazio mantém o link atual.
@@ -16742,6 +17406,29 @@ class _SettingsPageState extends State<SettingsPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const Text(
+            'Aparência',
+            style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 8),
+          _choiceRow(
+            'theme',
+            'Tema',
+            'Preto é o tema atual. Claro é o cinza-azulado da '
+                'referência, com texto escuro. A troca vale na hora '
+                'e fica salva ao reabrir o aplicativo.',
+            const [
+              ('preto', 'Preto'),
+              ('claro', 'Claro'),
+            ],
+            isDark ? 'preto' : 'claro',
+            (v) {
+              darkMode.value = v != 'claro';
+              prefs.setString('theme_id', v);
+              applySystemBars();
+            },
+          ),
+          const Divider(height: 48),
+          const Text(
             'Controle',
             style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600),
           ),
@@ -16931,6 +17618,56 @@ class _SettingsPageState extends State<SettingsPage> {
                           'baixando, aproveita o mesmo download.',
                 ),
               ))),
+          const Divider(height: 48),
+          const Text(
+            'Conta',
+            style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            RemoteAccount.signedIn
+                ? 'Conta: ${RemoteAccount.email} • '
+                    '${RemoteAccount.statusLabel}\n'
+                    '${RemoteAccount.planLabel}'
+                    '${RemoteAccount.active && RemoteAccount.remoteSources.isNotEmpty ? '\n${RemoteAccount.remoteSources.length} lista(s) do painel no catálogo, junto das suas listas locais.' : ''}'
+                : 'Opcional: crie uma conta ou entre com a sua e a '
+                    'lista adicionada no painel chega sozinha neste '
+                    'aparelho. Sem conta, suas listas locais '
+                    'continuam como sempre.',
+            style: TextStyle(color: muted, height: 1.4),
+          ),
+          const SizedBox(height: 14),
+          _registered(
+              'account',
+              RemoteAccount.signedIn
+                  ? const ['account-open']
+                  : const ['account-create', 'account-signin'],
+              Wrap(
+                spacing: 12,
+                runSpacing: 12,
+                children: [
+                  if (!RemoteAccount.signedIn) ...[
+                    FilledButton.icon(
+                      focusNode: _node('account-create'),
+                      onPressed: () => _openAccount('criar'),
+                      icon: const Icon(Icons.person_add_outlined),
+                      label: const Text('Criar conta'),
+                    ),
+                    OutlinedButton.icon(
+                      focusNode: _node('account-signin'),
+                      onPressed: () => _openAccount('entrar'),
+                      icon: const Icon(Icons.login),
+                      label: const Text('Entrar'),
+                    ),
+                  ] else
+                    FilledButton.icon(
+                      focusNode: _node('account-open'),
+                      onPressed: () => _openAccount(),
+                      icon: const Icon(Icons.account_circle_outlined),
+                      label: const Text('Minha conta'),
+                    ),
+                ],
+              )),
           ...[
             const Divider(height: 48),
             const Text(
@@ -16996,7 +17733,9 @@ class _SettingsPageState extends State<SettingsPage> {
                     // o link da lista carrega as credenciais.
                     subtitle: Text(
                       '${s.enabled ? 'Ativa no catálogo' : 'Desativada'} • '
-                      '${s.type == 'xtream' ? 'Xtream Codes • credenciais ocultas' : 'Lista M3U • link oculto'}',
+                      '${s.type == 'xtream' ? 'Xtream Codes • credenciais ocultas' : 'Lista M3U • link oculto'}'
+                      '${(AppState.sourceItems[s.id]?.isNotEmpty ?? false) ? '\n${AppState.fmtCount(AppState.sourceItems[s.id]!.length)} conteúdos desta lista no catálogo' : ''}'
+                      '${AppState.sourceLoadErrors[s.id] != null ? '\nNão carregou: ${AppState.sourceLoadErrors[s.id]}' : ''}',
                     ),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -17265,7 +18004,7 @@ class _SettingsPageState extends State<SettingsPage> {
           foregroundColor: const WidgetStatePropertyAll(Colors.white),
           side: WidgetStateProperty.resolveWith(
             (states) => states.contains(WidgetState.focused)
-                ? const BorderSide(color: Colors.white, width: 5)
+                ? BorderSide(color: focusAccent, width: 5)
                 : BorderSide.none,
           ),
         ),
@@ -17276,8 +18015,7 @@ class _SettingsPageState extends State<SettingsPage> {
           foregroundColor: WidgetStatePropertyAll(fg),
           side: WidgetStateProperty.resolveWith(
             (states) => BorderSide(
-              color:
-                  states.contains(WidgetState.focused) ? Colors.white : muted,
+              color: states.contains(WidgetState.focused) ? focusAccent : muted,
               width: states.contains(WidgetState.focused) ? 5 : 1,
             ),
           ),
@@ -17289,7 +18027,7 @@ class _SettingsPageState extends State<SettingsPage> {
           foregroundColor: WidgetStatePropertyAll(fg),
           side: WidgetStateProperty.resolveWith(
             (states) => states.contains(WidgetState.focused)
-                ? const BorderSide(color: Colors.white, width: 5)
+                ? BorderSide(color: focusAccent, width: 5)
                 : BorderSide.none,
           ),
         ),
@@ -17303,7 +18041,7 @@ class _SettingsPageState extends State<SettingsPage> {
         checkmarkColor: Colors.white,
         side: WidgetStateBorderSide.resolveWith(
           (states) => states.contains(WidgetState.focused)
-              ? const BorderSide(color: Colors.white, width: 5)
+              ? BorderSide(color: focusAccent, width: 5)
               : BorderSide.none,
         ),
       ),
@@ -17332,6 +18070,756 @@ class _SettingsPageState extends State<SettingsPage> {
 /// pelo controle. Quem já tem perfil e lista ativa nunca cai aqui
 /// (atualização não força refazer); e dá p/ continuar mesmo sem
 /// completar, sem travar.
+// ---------------- conta do painel (opcional) ----------------
+// Restaurado do desenho 2026-12-25/27 (mesmo Supabase/painel),
+// agora como caminho A MAIS: sem conta, o app é exatamente o de
+// hoje (listas locais). Com conta ativa, a lista adicionada
+// remotamente no painel entra junto das locais, oculta: URL e
+// credenciais nunca aparecem na TV, em logs ou capturas.
+// Conta nova nasce pendente e não lê a lista; o dono ativa com
+// validade em dias e adiciona a lista pelo painel. Expirado/
+// bloqueado/revogado remove SÓ a lista da conta do catálogo
+// (listas locais, perfis, histórico e favoritos ficam intactos);
+// erro de rede/timeout/5xx mantém o cache salvo.
+class AccountHttpError implements Exception {
+  const AccountHttpError(this.statusCode);
+  final int statusCode;
+  bool get revoked => statusCode == 401 || statusCode == 403;
+  bool get serverError => statusCode >= 500;
+  @override
+  String toString() => 'o servidor respondeu erro $statusCode';
+}
+
+class RemoteAccount {
+  static String userId = '';
+  static String email = '';
+  static String status = ''; // pending | active | blocked
+  static DateTime? planExpiresAt;
+  // VÁRIAS listas do painel por conta, todas ativas ao mesmo
+  // tempo (ocultas na UI; só o nome aparece no seletor de
+  // servidor). Conta antiga com uma lista só continua igual.
+  static List<Source> remoteSources = [];
+  static Source? get remoteSource =>
+      remoteSources.isEmpty ? null : remoteSources.first;
+  static bool _validating = false;
+
+  static bool get signedIn => userId.isNotEmpty;
+  static bool get planExpired =>
+      planExpiresAt != null && !planExpiresAt!.isAfter(DateTime.now());
+  static bool get blockedStatus => status == 'blocked' || status == 'revoked';
+  static bool get expiredStatus => status == 'expired' || planExpired;
+  static bool get active =>
+      status == 'active' && !planExpired && !blockedStatus;
+
+  static String get statusLabel => switch (status) {
+        'active' => planExpired ? 'plano vencido' : 'ativa',
+        'blocked' || 'revoked' => 'bloqueada',
+        'expired' => 'plano vencido',
+        'pending' => 'aguardando ativação',
+        _ => signedIn ? 'verificando…' : 'sem conta',
+      };
+
+  static String get planLabel {
+    if (!signedIn) return 'Sem conta neste aparelho';
+    if (planExpiresAt == null) {
+      return active ? 'Conta ativa, sem validade' : 'Conta $statusLabel';
+    }
+    final d = planExpiresAt!;
+    final date = '${d.day.toString().padLeft(2, '0')}/'
+        '${d.month.toString().padLeft(2, '0')}/${d.year}';
+    if (planExpired) return 'Seu plano expirou em $date';
+    final days = d.difference(DateTime.now()).inDays + 1;
+    return 'Você tem $days dia(s) de uso • vence em $date';
+  }
+
+  static Map<String, String> _headers([String? token]) => {
+        'apikey': supabaseAnonKey,
+        'Content-Type': 'application/json',
+        if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+      };
+
+  static Future<Map<String, dynamic>?> _session() async {
+    try {
+      final raw = await secure.read(key: 'account_session');
+      if (raw == null || raw.isEmpty) return null;
+      final j = jsonDecode(raw);
+      return j is Map ? j.cast<String, dynamic>() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> _saveSession(Map<String, dynamic> data) async {
+    final user = (data['user'] as Map?)?.cast<String, dynamic>() ?? {};
+    userId = '${user['id'] ?? ''}';
+    email = '${user['email'] ?? ''}';
+    final expiresIn = (data['expires_in'] as num?)?.toInt() ?? 3600;
+    await secure.write(
+      key: 'account_session',
+      value: jsonEncode({
+        'access_token': data['access_token'],
+        'refresh_token': data['refresh_token'],
+        'user_id': userId,
+        'email': email,
+        'expires_at': DateTime.now().millisecondsSinceEpoch + expiresIn * 1000,
+      }),
+    );
+    prefs.setString('account_email_cache', email);
+  }
+
+  /// Sessão salva neste aparelho (sem rede): identidade, status e
+  /// validade em cache + última lista do painel salva. Offline, a
+  /// conta ativa dentro da validade continua com o catálogo salvo;
+  /// validade vencida no cache já barra a lista da conta.
+  static Future<bool> restoreSession() async {
+    final s = await _session();
+    if (s == null) return false;
+    userId = '${s['user_id'] ?? ''}';
+    email = '${s['email'] ?? ''}';
+    status = prefs.getString('account_status_cache') ?? '';
+    planExpiresAt =
+        DateTime.tryParse(prefs.getString('account_expires_at_cache') ?? '')
+            ?.toLocal();
+    remoteSources = await _cachedPlaylistSources();
+    if (expiredStatus || blockedStatus) {
+      await _clearRemoteCatalog();
+    }
+    return signedIn;
+  }
+
+  static Future<void> _refresh(String refreshToken) async {
+    final res = await http
+        .post(
+          Uri.parse('$supabaseUrl/auth/v1/token?grant_type=refresh_token'),
+          headers: _headers(),
+          body: jsonEncode({'refresh_token': refreshToken}),
+        )
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode != 200) throw AccountHttpError(res.statusCode);
+    await _saveSession((jsonDecode(res.body) as Map).cast<String, dynamic>());
+  }
+
+  static Future<String> _accessToken() async {
+    final s = await _session();
+    if (s == null) throw 'sem sessão';
+    final expiresAt = (s['expires_at'] as num?)?.toInt() ?? 0;
+    if (DateTime.now().millisecondsSinceEpoch > expiresAt - 60000) {
+      await _refresh('${s['refresh_token'] ?? ''}');
+      final s2 = await _session();
+      return '${s2?['access_token'] ?? ''}';
+    }
+    return '${s['access_token'] ?? ''}';
+  }
+
+  static Future<dynamic> _request(String method, String path) async {
+    final token = await _accessToken();
+    final uri = Uri.parse('$supabaseUrl$path');
+    final headers = _headers(token);
+    final res = await switch (method) {
+      'POST' => http.post(uri, headers: headers),
+      _ => http.get(uri, headers: headers),
+    }
+        .timeout(const Duration(seconds: 25));
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      // nunca ecoar corpo/URL: pode carregar dado sensível
+      throw AccountHttpError(res.statusCode);
+    }
+    if (res.body.trim().isEmpty) return null;
+    return jsonDecode(res.body);
+  }
+
+  static String _authError(http.Response res) {
+    try {
+      final j = jsonDecode(res.body);
+      final msg = '${j['msg'] ?? j['message'] ?? j['error_description'] ?? ''}'
+          .toLowerCase();
+      if (msg.contains('invalid login')) return 'E-mail ou senha incorretos.';
+      if (msg.contains('already registered') ||
+          msg.contains('already been registered')) {
+        return 'Este e-mail já tem conta. Use Entrar.';
+      }
+      if (msg.contains('password')) {
+        return 'Senha recusada. Use pelo menos 6 caracteres.';
+      }
+      if (msg.contains('email')) return 'Confira o e-mail digitado.';
+    } catch (_) {}
+    return 'Não consegui falar com o servidor. Confira a internet.';
+  }
+
+  static Future<void> signIn(String mail, String password) async {
+    final res = await http
+        .post(
+          Uri.parse('$supabaseUrl/auth/v1/token?grant_type=password'),
+          headers: _headers(),
+          body: jsonEncode({'email': mail.trim(), 'password': password}),
+        )
+        .timeout(const Duration(seconds: 25));
+    if (res.statusCode != 200) throw _authError(res);
+    await _saveSession((jsonDecode(res.body) as Map).cast<String, dynamic>());
+  }
+
+  /// Cria a conta no próprio app (e-mail + senha). Ela nasce
+  /// PENDENTE no painel, aguardando ativação e a lista. Retorna
+  /// false se o projeto exigir confirmação por e-mail antes de
+  /// abrir sessão (o desenho manda deixar isso desligado).
+  static Future<bool> signUp(String name, String mail, String password) async {
+    final res = await http
+        .post(
+          Uri.parse('$supabaseUrl/auth/v1/signup'),
+          headers: _headers(),
+          body: jsonEncode({
+            'email': mail.trim(),
+            'password': password,
+            'data': {'display_name': name.trim()},
+          }),
+        )
+        .timeout(const Duration(seconds: 25));
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw _authError(res);
+    }
+    final data = (jsonDecode(res.body) as Map).cast<String, dynamic>();
+    if (data['access_token'] == null) return false;
+    await _saveSession(data);
+    return true;
+  }
+
+  /// Remove SÓ a lista da conta e seus caches (expirado/bloqueado/
+  /// revogado/remoção no painel/sair). Listas locais, perfis,
+  /// histórico, favoritos e progresso não são tocados.
+  static Future<void> _clearRemoteCatalog() async {
+    final oldIds = [for (final e in remoteSources) e.id];
+    remoteSources = [];
+    try {
+      await secure.delete(key: 'remote_sources');
+      await secure.delete(key: 'remote_source');
+      for (final id in oldIds) {
+        await secure.delete(key: 'pwd_$id');
+      }
+    } catch (_) {}
+    for (final k in prefs.getKeys().toList()) {
+      if (k.startsWith('cache2_remote_') ||
+          k.startsWith('last_fetch_remote_') ||
+          k.startsWith('epg_cache_remote_') ||
+          k.startsWith('epg_stamp_remote_') ||
+          k.startsWith('list_validators_remote_') ||
+          k.startsWith('list_exp_remote_')) {
+        prefs.remove(k);
+      }
+    }
+    await clearFullCatalogCaches(remoteOnly: true);
+    AppState.sourceItems.removeWhere((k, _) => k.startsWith('remote_'));
+    AppState.sourceComplete.removeWhere((k, _) => k.startsWith('remote_'));
+    if (AppState.loadedSourceId.startsWith('remote_') ||
+        AppState.loadedSourceId.startsWith('multi:')) {
+      // recarrega só com o que restou (locais), sem zerar a tela
+      // se ainda houver lista local ativa
+      unawaited(loadAllEnabledSources().catchError((_) {}));
+    }
+  }
+
+  /// Status atual da conta (pending/active/blocked) + validade.
+  /// Expirado/bloqueado limpa a lista da conta na hora.
+  static Future<String> fetchStatus() async {
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final rows = await _request(
+        'GET',
+        '/rest/v1/accounts?select=user_id,email,display_name,status,expires_at'
+            '&user_id=eq.$userId',
+      );
+      if (rows is List && rows.isNotEmpty) {
+        final row = (rows.first as Map).cast<String, dynamic>();
+        status = '${row['status'] ?? 'pending'}';
+        planExpiresAt =
+            DateTime.tryParse('${row['expires_at'] ?? ''}')?.toLocal();
+        email = '${row['email'] ?? email}';
+        prefs.setString('account_status_cache', status);
+        prefs.setString('account_email_cache', email);
+        if (planExpiresAt != null) {
+          prefs.setString(
+              'account_expires_at_cache', planExpiresAt!.toIso8601String());
+        } else {
+          prefs.remove('account_expires_at_cache');
+        }
+        if (expiredStatus || blockedStatus) {
+          await _clearRemoteCatalog();
+        }
+        return status;
+      }
+      // trigger de cadastro pode atrasar um instante
+      await Future<void>.delayed(const Duration(milliseconds: 900));
+    }
+    throw 'Sua conta ainda não apareceu no painel. Tente de novo.';
+  }
+
+  /// TODAS as listas do painel da conta ativa (as dela + a
+  /// global, se houver), ativas ao mesmo tempo. Desenho antigo
+  /// (uma lista por conta, sem coluna enabled) continua lendo:
+  /// se a consulta nova falhar por coluna ausente, cai p/ a
+  /// consulta antiga. Erro de rede/timeout/5xx NÃO apaga nada:
+  /// vale o cache salvo. Nenhuma linha = nenhuma lista ainda.
+  static Future<List<Source>> fetchPlaylistSources() async {
+    dynamic rows;
+    try {
+      rows = await _request(
+        'GET',
+        '/rest/v1/playlist_configs?select=id,owner_id,kind,name,'
+            'm3u_url,server,username,password,version,content_hash,enabled'
+            '&order=created_at.asc&limit=24',
+      );
+    } on AccountHttpError catch (e) {
+      if (e.revoked || e.serverError) rethrow;
+      // painel antigo sem id/enabled na consulta: desenho de uma
+      // lista só (compatibilidade até rodar o SQL novo)
+      rows = await _request(
+        'GET',
+        '/rest/v1/playlist_configs?select=owner_id,kind,name,m3u_url,'
+            'server,username,password,version,content_hash'
+            '&order=owner_id.asc.nullslast&limit=2',
+      );
+      // no desenho antigo, a da conta substituía a global
+      if (rows is List && rows.length > 1) {
+        final own = rows
+            .where((r) => r is Map && '${r['owner_id'] ?? ''}' == userId)
+            .toList();
+        if (own.isNotEmpty) rows = own;
+      }
+    }
+    final sources = <Source>[];
+    if (rows is List) {
+      for (final r in rows) {
+        if (r is Map) {
+          final row = r.cast<String, dynamic>();
+          if (row['enabled'] == false) continue; // desativada no painel
+          final hash = '${row['content_hash'] ?? ''}';
+          final version = (row['version'] as num?)?.toInt() ?? 0;
+          final rowId = '${row['id'] ?? ''}'.replaceAll('-', '');
+          // identidade = linha + hash: trocar o conteúdo de uma
+          // lista gera outro cache, sem reusar o catálogo antigo;
+          // as outras listas da conta não são tocadas
+          final identity = [
+            if (rowId.isNotEmpty) rowId.substring(0, rowId.length.clamp(0, 8)),
+            if (hash.isNotEmpty)
+              hash.substring(0, hash.length.clamp(0, 12))
+            else
+              'v$version',
+          ].join('_');
+          final source = Source(
+            id: 'remote_${row['owner_id'] == null ? 'global' : 'user'}_$identity',
+            name: '${row['name'] ?? 'Minha lista'}',
+            type: '${row['kind'] ?? 'm3u'}',
+            url: '${row['m3u_url'] ?? ''}',
+            server: '${row['server'] ?? ''}',
+            user: '${row['username'] ?? ''}',
+          );
+          sources.add(source);
+          await setSourcePassword(source, '${row['password'] ?? ''}');
+        }
+      }
+    }
+    if (sources.isEmpty) {
+      if (remoteSources.isNotEmpty) await _clearRemoteCatalog();
+      return sources;
+    }
+    final oldIds = remoteSources.map((e) => e.id).toSet();
+    final newIds = sources.map((e) => e.id).toSet();
+    final changed =
+        oldIds.length != newIds.length || !oldIds.containsAll(newIds);
+    remoteSources = sources;
+    await secure.write(
+      key: 'remote_sources',
+      value: jsonEncode([for (final e in sources) e.toJson()]),
+    );
+    await secure.delete(key: 'remote_source');
+    if (changed) {
+      await _pruneRemoteCaches(newIds);
+      // lista nova/trocada/removida: catálogo reúne de novo
+      unawaited(loadAllEnabledSources().catchError((_) {}));
+    }
+    return sources;
+  }
+
+  /// Apaga caches de listas do painel que saíram/foram trocadas,
+  /// sem tocar nas que continuam nem nas listas locais.
+  static Future<void> _pruneRemoteCaches(Set<String> keepIds) async {
+    for (final k in prefs.getKeys().toList()) {
+      for (final prefix in [
+        'cache2_',
+        'last_fetch_',
+        'epg_cache_',
+        'epg_stamp_',
+        'list_validators_',
+        'list_exp_',
+      ]) {
+        if (k.startsWith('${prefix}remote_') &&
+            !keepIds.contains(k.substring(prefix.length))) {
+          prefs.remove(k);
+        }
+      }
+    }
+    AppState.sourceItems
+        .removeWhere((k, _) => k.startsWith('remote_') && !keepIds.contains(k));
+    AppState.sourceComplete
+        .removeWhere((k, _) => k.startsWith('remote_') && !keepIds.contains(k));
+    // caches completos de listas remotas que saíram
+    try {
+      final dir = await _fullCacheDir();
+      for (final k in prefs.getKeys().toList()) {
+        if (!k.startsWith('fullcache_meta_')) continue;
+        final key = k.substring('fullcache_meta_'.length);
+        final meta = _fullCacheMeta(key);
+        final owner = '${meta?['source'] ?? ''}';
+        if (owner.startsWith('remote_') && !keepIds.contains(owner)) {
+          prefs.remove(k);
+          if (dir != null) {
+            final f = File('${dir.path}/catalog_$key.gz');
+            await f.delete().catchError((_) => f);
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  static Future<List<Source>> _cachedPlaylistSources() async {
+    try {
+      final raw = await secure.read(key: 'remote_sources');
+      if (raw != null && raw.isNotEmpty) {
+        final j = jsonDecode(raw);
+        if (j is List) {
+          return [
+            for (final e in j)
+              if (e is Map) Source.fromJson(e.cast<String, dynamic>()),
+          ];
+        }
+      }
+      // desenho antigo: uma lista só salva
+      final old = await secure.read(key: 'remote_source');
+      if (old != null && old.isNotEmpty) {
+        final j = jsonDecode(old);
+        if (j is Map) return [Source.fromJson(j.cast<String, dynamic>())];
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  /// Valida a conta em segundo plano (abertura do app): rede/
+  /// timeout/5xx mantém cache e catálogo; 401/403 (revogado) ou
+  /// status expirado/bloqueado remove só a lista da conta.
+  static Future<void> validateInBackground() async {
+    if (!signedIn || _validating) return;
+    _validating = true;
+    try {
+      await fetchStatus();
+      if (active) await fetchPlaylistSources();
+    } on AccountHttpError catch (e) {
+      if (e.revoked) {
+        status = 'blocked';
+        prefs.setString('account_status_cache', status);
+        await _clearRemoteCatalog();
+      }
+      // 5xx: mantém tudo como está
+    } catch (_) {
+      // sem rede: cache salvo continua valendo
+    } finally {
+      _validating = false;
+    }
+  }
+
+  /// Sair da conta: remove sessão e lista do painel deste
+  /// aparelho. Listas locais/perfis/histórico ficam como estão.
+  static Future<void> signOut() async {
+    try {
+      await _request('POST', '/auth/v1/logout');
+    } catch (_) {}
+    await _clearRemoteCatalog();
+    try {
+      await secure.delete(key: 'account_session');
+    } catch (_) {}
+    prefs.remove('account_status_cache');
+    prefs.remove('account_expires_at_cache');
+    prefs.remove('account_email_cache');
+    userId = '';
+    email = '';
+    status = '';
+    planExpiresAt = null;
+  }
+}
+
+/// Tela da conta: criar conta / entrar / aguardando lista /
+/// expirado / bloqueado / conta ativa. Navegável por controle:
+/// foco inicial visível, um toque = um item (botões do tema).
+/// Campos abrem o teclado do aparelho (formulário ask, o mesmo
+/// das listas); senha mascarada e nunca exibida depois.
+class AccountPage extends StatefulWidget {
+  const AccountPage({super.key, this.initialMode = 'menu'});
+  final String initialMode; // menu | criar | entrar
+  @override
+  State<AccountPage> createState() => _AccountPageState();
+}
+
+class _AccountPageState extends State<AccountPage> {
+  bool _busy = false;
+  String _message = '';
+
+  @override
+  void initState() {
+    super.initState();
+    if (RemoteAccount.signedIn) {
+      _refresh();
+    } else if (widget.initialMode == 'criar') {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _createAccount());
+    } else if (widget.initialMode == 'entrar') {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _signIn());
+    }
+  }
+
+  Future<void> _refresh() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _message = '';
+    });
+    try {
+      await RemoteAccount.fetchStatus();
+      if (RemoteAccount.active) {
+        await RemoteAccount.fetchPlaylistSources();
+      }
+    } on AccountHttpError catch (e) {
+      if (e.revoked) {
+        RemoteAccount.status = 'blocked';
+        prefs.setString('account_status_cache', 'blocked');
+        await RemoteAccount._clearRemoteCatalog();
+      } else {
+        _message = 'O servidor respondeu erro ${e.statusCode}. '
+            'Mantive o que já estava salvo; tente de novo.';
+      }
+    } catch (_) {
+      _message = 'Sem conexão com o servidor agora. '
+          'O que já estava salvo continua valendo.';
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  Future<void> _createAccount() async {
+    final r = await ask(
+      context,
+      'Criar conta',
+      const ['Seu nome', 'E-mail', 'Senha (mínimo 6 caracteres)'],
+      obscure: const [false, false, true],
+    );
+    if (r == null || !mounted) return;
+    final name = r[0].trim(), mail = r[1].trim(), pass = r[2];
+    if (mail.isEmpty || pass.length < 6) {
+      setState(() => _message =
+          'Confira o e-mail e use uma senha com pelo menos 6 caracteres.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _message = '';
+    });
+    try {
+      final hasSession = await RemoteAccount.signUp(name, mail, pass);
+      if (!hasSession) {
+        _message = 'Conta criada. Confirme o e-mail recebido e '
+            'depois use Entrar.';
+      } else {
+        await _refresh();
+        return;
+      }
+    } catch (e) {
+      _message = '$e';
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  Future<void> _signIn() async {
+    final r = await ask(
+      context,
+      'Entrar na conta',
+      const ['E-mail', 'Senha'],
+      obscure: const [false, true],
+    );
+    if (r == null || !mounted) return;
+    final mail = r[0].trim(), pass = r[1];
+    if (mail.isEmpty || pass.isEmpty) {
+      setState(() => _message = 'Preencha e-mail e senha.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _message = '';
+    });
+    try {
+      await RemoteAccount.signIn(mail, pass);
+      await _refresh();
+      return;
+    } catch (e) {
+      _message = '$e';
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  Future<void> _signOut() async {
+    setState(() => _busy = true);
+    await RemoteAccount.signOut();
+    if (mounted) {
+      setState(() {
+        _busy = false;
+        _message = 'Você saiu da conta. Suas listas locais '
+            'continuam neste aparelho.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Theme.of(context); // redesenha ao trocar claro/escuro
+    final signed = RemoteAccount.signedIn;
+    final hasList = RemoteAccount.remoteSources.isNotEmpty;
+    final String title;
+    final String body;
+    final IconData icon;
+    if (!signed) {
+      title = 'Conta do Cinemax';
+      icon = Icons.account_circle_outlined;
+      body = 'Crie uma conta com e-mail e senha, ou entre com a '
+          'sua. A lista é adicionada remotamente pelo painel e '
+          'chega sozinha neste aparelho, sem você precisar '
+          'instalar nada na mão.\n\n'
+          'Prefere do seu jeito? Continue sem conta, com suas '
+          'listas locais, como sempre.';
+    } else if (RemoteAccount.blockedStatus) {
+      title = 'Conta bloqueada';
+      icon = Icons.block;
+      body = 'Esta conta foi bloqueada e a lista dela saiu do '
+          'catálogo. Suas listas locais continuam funcionando.\n\n'
+          'Conta: ${RemoteAccount.email}';
+    } else if (RemoteAccount.expiredStatus) {
+      title = 'Seu plano expirou';
+      icon = Icons.hourglass_disabled_outlined;
+      body = 'Seu plano expirou. Renove para continuar '
+          'assistindo pela lista da conta. Suas listas locais '
+          'continuam funcionando.\n\n'
+          '${RemoteAccount.planLabel}\nConta: ${RemoteAccount.email}';
+    } else if (RemoteAccount.active && hasList) {
+      title = 'Conta ativa';
+      icon = Icons.check_circle_outline;
+      body = 'Suas listas do painel (${RemoteAccount.remoteSources.length}) '
+          'já estão neste aparelho e aparecem juntas das suas '
+          'listas locais no catálogo.\n\n'
+          '${RemoteAccount.planLabel}\nConta: ${RemoteAccount.email}';
+    } else {
+      title = 'Aguardando sua lista';
+      icon = Icons.hourglass_top;
+      body = RemoteAccount.status == 'pending'
+          ? 'Sua conta foi criada e está aguardando ativação. '
+              'Assim que ela for ativada e a lista for '
+              'adicionada no painel, toque em Verificar '
+              'novamente e o conteúdo aparece aqui.\n\n'
+              'Conta: ${RemoteAccount.email}'
+          : 'Sua conta está ativa, mas nenhuma lista foi '
+              'adicionada para ela ainda. Assim que a lista '
+              'for adicionada no painel, toque em Verificar '
+              'novamente.\n\n'
+              '${RemoteAccount.planLabel}\n'
+              'Conta: ${RemoteAccount.email}';
+    }
+    return Scaffold(
+      appBar: AppBar(backgroundColor: bg, title: const Text('Conta')),
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 48, vertical: 32),
+          child: SizedBox(
+            width: min(680.0, MediaQuery.of(context).size.width - 32),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(icon, size: 44),
+                const SizedBox(height: 14),
+                Text(
+                  title,
+                  style: const TextStyle(
+                      fontSize: 32, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  body,
+                  style: TextStyle(color: muted, fontSize: 17, height: 1.45),
+                ),
+                if (_busy) ...[
+                  const SizedBox(height: 20),
+                  const Row(children: [
+                    SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(strokeWidth: 3),
+                    ),
+                    SizedBox(width: 12),
+                    Text('Verificando…', style: TextStyle(fontSize: 16)),
+                  ]),
+                ],
+                if (_message.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  Text(
+                    _message,
+                    style: const TextStyle(fontSize: 16, height: 1.4),
+                  ),
+                ],
+                const SizedBox(height: 28),
+                Wrap(spacing: 12, runSpacing: 12, children: [
+                  if (!signed) ...[
+                    FilledButton.icon(
+                      autofocus: true,
+                      onPressed: _busy ? null : _createAccount,
+                      icon: const Icon(Icons.person_add_outlined),
+                      label: const Text('Criar conta'),
+                    ),
+                    FilledButton.icon(
+                      onPressed: _busy ? null : _signIn,
+                      icon: const Icon(Icons.login),
+                      label: const Text('Entrar'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => Navigator.maybePop(context),
+                      icon: const Icon(Icons.play_arrow),
+                      label: const Text('Continuar sem conta'),
+                    ),
+                  ] else ...[
+                    FilledButton.icon(
+                      autofocus: true,
+                      onPressed: _busy ? null : _refresh,
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Verificar novamente'),
+                    ),
+                    if (RemoteAccount.active && hasList)
+                      FilledButton.icon(
+                        onPressed: () => Navigator.maybePop(context),
+                        icon: const Icon(Icons.play_arrow),
+                        label: const Text('Ir para o catálogo'),
+                      )
+                    else
+                      OutlinedButton.icon(
+                        onPressed: () => Navigator.maybePop(context),
+                        icon: const Icon(Icons.play_arrow),
+                        label: const Text('Continuar sem a lista da conta'),
+                      ),
+                    OutlinedButton.icon(
+                      onPressed: _busy ? null : _signOut,
+                      icon: const Icon(Icons.logout),
+                      label: const Text('Sair desta conta'),
+                    ),
+                  ],
+                ]),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class OnboardingPage extends StatefulWidget {
   const OnboardingPage({super.key});
   @override
@@ -17471,6 +18959,72 @@ class _OnboardingPageState extends State<OnboardingPage> {
                   label: const Text('Cadastrar pelo celular (QR)'),
                 ),
               ]),
+              const SizedBox(height: 28),
+              Text(
+                RemoteAccount.signedIn
+                    ? '✓ Conta: ${RemoteAccount.email} '
+                        '(${RemoteAccount.statusLabel})'
+                    : 'Conta (opcional)',
+                style:
+                    const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                RemoteAccount.signedIn
+                    ? RemoteAccount.planLabel
+                    : 'Crie uma conta ou entre com a sua: a lista '
+                        'chega sozinha pelo painel, sem instalar '
+                        'na mão. Ou continue só com listas locais.',
+                style: TextStyle(color: muted, fontSize: 15, height: 1.4),
+              ),
+              const SizedBox(height: 10),
+              Wrap(spacing: 12, runSpacing: 12, children: [
+                if (!RemoteAccount.signedIn) ...[
+                  FilledButton.icon(
+                    onPressed: () async {
+                      await Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              const AccountPage(initialMode: 'criar'),
+                        ),
+                      );
+                      if (mounted) {
+                        setState(() => sources = loadSources());
+                      }
+                    },
+                    icon: const Icon(Icons.person_add_outlined),
+                    label: const Text('Criar conta'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      await Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              const AccountPage(initialMode: 'entrar'),
+                        ),
+                      );
+                      if (mounted) {
+                        setState(() => sources = loadSources());
+                      }
+                    },
+                    icon: const Icon(Icons.login),
+                    label: const Text('Entrar com minha conta'),
+                  ),
+                ] else
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      await Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => const AccountPage()),
+                      );
+                      if (mounted) setState(() {});
+                    },
+                    icon: const Icon(Icons.account_circle_outlined),
+                    label: const Text('Ver minha conta'),
+                  ),
+              ]),
               const SizedBox(height: 36),
               FilledButton.icon(
                 autofocus: _hasProfile && _hasList,
@@ -17502,6 +19056,14 @@ class _SplashPageState extends State<SplashPage> {
     playerFullscreen.value = true; // logo em tela cheia, sem margem
     _timer = Timer(const Duration(milliseconds: 1800), () async {
       await migratePanelListToLocal();
+      // Conta (se houver sessão salva): restaura do cache p/ a
+      // lista do painel já entrar no catálogo; a conferência com
+      // o servidor roda atrás, sem travar nem forçar login.
+      try {
+        await RemoteAccount.restoreSession()
+            .timeout(const Duration(seconds: 3), onTimeout: () => false);
+      } catch (_) {}
+      unawaited(RemoteAccount.validateInBackground());
       if (!mounted) return;
       playerFullscreen.value = false;
       // Primeira entrada (sem perfil ou sem lista ativa): fluxo de
@@ -17592,12 +19154,12 @@ Future<void> main() async {
     );
     return true;
   };
-  ErrorWidget.builder = (_) => const ColoredBox(
-        color: Color(0xFF101826),
+  ErrorWidget.builder = (_) => ColoredBox(
+        color: opaqueBg,
         child: Center(
           child: Text(
             'Cinemax',
-            style: TextStyle(color: Colors.white, fontSize: 18),
+            style: TextStyle(color: fg, fontSize: 18),
           ),
         ),
       );
@@ -17609,16 +19171,11 @@ Future<void> main() async {
     PaintingBinding.instance.imageCache.maximumSize = 24;
     PaintingBinding.instance.imageCache.maximumSizeBytes = 5 << 20;
   }
-  // tema único clean: apaga escolha antiga de tema, se existir
-  prefs.remove('theme_id');
+  // Tema manual salvo (Configurações > Aparência): Preto é o
+  // padrão; Claro só se ele tiver escolhido.
+  darkMode.value = prefs.getString('theme_id') != 'claro';
   prefs.remove('dark_mode');
-  // barras do sistema pretas: nenhuma cor de tema vaza nas bordas
-  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
-    statusBarColor: Colors.black,
-    systemNavigationBarColor: Colors.black,
-    statusBarIconBrightness: Brightness.light,
-    systemNavigationBarIconBrightness: Brightness.light,
-  ));
+  applySystemBars();
   SystemChrome.setPreferredOrientations([
     DeviceOrientation.landscapeLeft,
     DeviceOrientation.landscapeRight,
@@ -17742,8 +19299,7 @@ Future<void> main() async {
           ),
           snackBarTheme: SnackBarThemeData(
             backgroundColor: deep,
-            contentTextStyle:
-                const TextStyle(fontSize: 16, color: Colors.white),
+            contentTextStyle: TextStyle(fontSize: 16, color: fg),
           ),
           // nenhum destaque estrutural: foco visível só na decoração
           // explícita do item ativo (card/botão amarelo). focusColor/
@@ -17757,10 +19313,10 @@ Future<void> main() async {
           // chips e menus conforme o tema
           colorScheme: ColorScheme(
             brightness: dark ? Brightness.dark : Brightness.light,
-            primary: accent,
-            onPrimary: ink,
-            secondary: accent,
-            onSecondary: ink,
+            primary: focusAccent,
+            onPrimary: onFocusAccent,
+            secondary: pinkAccent,
+            onSecondary: Colors.white,
             error: const Color(0xFFFF6B6B),
             onError: Colors.black,
             surface: panel,
@@ -17780,12 +19336,12 @@ Future<void> main() async {
               ),
               backgroundColor: WidgetStateProperty.resolveWith(
                 (states) => states.contains(WidgetState.focused)
-                    ? Colors.white
+                    ? focusAccent
                     : darkButton,
               ),
               foregroundColor: WidgetStateProperty.resolveWith(
                 (states) => states.contains(WidgetState.focused)
-                    ? const Color(0xFF090B10)
+                    ? onFocusAccent
                     : Colors.white,
               ),
               shape: const WidgetStatePropertyAll(
@@ -17795,7 +19351,7 @@ Future<void> main() async {
               ),
               side: WidgetStateProperty.resolveWith(
                 (states) => states.contains(WidgetState.focused)
-                    ? const BorderSide(color: Colors.white, width: 4)
+                    ? BorderSide(color: focusAccent, width: 4)
                     : BorderSide.none,
               ),
             ),
@@ -17813,18 +19369,17 @@ Future<void> main() async {
               ),
               backgroundColor: WidgetStateProperty.resolveWith(
                 (states) => states.contains(WidgetState.focused)
-                    ? Colors.white
+                    ? focusAccent
                     : Colors.transparent,
               ),
               foregroundColor: WidgetStateProperty.resolveWith(
-                (states) => states.contains(WidgetState.focused)
-                    ? const Color(0xFF090B10)
-                    : fg,
+                (states) =>
+                    states.contains(WidgetState.focused) ? onFocusAccent : fg,
               ),
               side: WidgetStateProperty.resolveWith(
                 (states) => BorderSide(
                   color: states.contains(WidgetState.focused)
-                      ? Colors.white
+                      ? focusAccent
                       : muted,
                   width: states.contains(WidgetState.focused) ? 4 : 1,
                 ),
@@ -17843,12 +19398,11 @@ Future<void> main() async {
               ),
               backgroundColor: WidgetStateProperty.resolveWith(
                 (states) =>
-                    states.contains(WidgetState.focused) ? Colors.white : glass,
+                    states.contains(WidgetState.focused) ? focusAccent : glass,
               ),
               foregroundColor: WidgetStateProperty.resolveWith(
-                (states) => states.contains(WidgetState.focused)
-                    ? const Color(0xFF090B10)
-                    : fg,
+                (states) =>
+                    states.contains(WidgetState.focused) ? onFocusAccent : fg,
               ),
             ),
           ),
@@ -17856,19 +19410,18 @@ Future<void> main() async {
             style: ButtonStyle(
               backgroundColor: WidgetStateProperty.resolveWith(
                 (states) =>
-                    states.contains(WidgetState.focused) ? Colors.white : glass,
+                    states.contains(WidgetState.focused) ? focusAccent : glass,
               ),
               foregroundColor: WidgetStateProperty.resolveWith(
-                (states) => states.contains(WidgetState.focused)
-                    ? const Color(0xFF090B10)
-                    : fg,
+                (states) =>
+                    states.contains(WidgetState.focused) ? onFocusAccent : fg,
               ),
             ),
           ),
           chipTheme: ChipThemeData(
             labelStyle: TextStyle(fontSize: 16, color: fg),
             secondaryLabelStyle:
-                const TextStyle(fontSize: 16, color: Color(0xFF090B10)),
+                const TextStyle(fontSize: 16, color: Colors.white),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             backgroundColor: panel,
             selectedColor: darkButton,
