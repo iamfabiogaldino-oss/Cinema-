@@ -14821,6 +14821,14 @@ class _HomePageState extends State<HomePage> {
   bool _initialFocusDone = false;
   final _scroll = ScrollController();
   final _cardNodes = <String, FocusNode>{};
+  // Bypass vertical explícito (pedido dele): um FocusNode
+  // ESTÁVEL por faixa (topo, hero/destaques, categorias/chips e
+  // cada fileira: continuar, recentes-filmes, recentes-series,
+  // melhores-filmes, classicos, categoria/gênero da lista),
+  // além do mapa por item. A faixa é a âncora montada; quem
+  // recebe o foco é o item lembrado/mais próximo dela, direto
+  // via requestFocus — sem projeção geométrica do Flutter.
+  final _bandNodes = <String, FocusNode>{};
   final _rowScrolls = <String, ScrollController>{};
   final _rowRemembered = <String, int>{};
   final _homeListKey = GlobalKey();
@@ -15042,6 +15050,28 @@ class _HomePageState extends State<HomePage> {
   FocusNode _cardNode(String rowId, int col) =>
       _cardNodes.putIfAbsent(_cardNodeKey(rowId, col), FocusNode.new);
 
+  FocusNode _bandNode(String bandId) => _bandNodes.putIfAbsent(
+      bandId, () => FocusNode(debugLabel: 'faixa-$bandId'));
+
+  // Bypass: Cima/Baixo interceptados no nível da Home
+  // (_homeKeyHandler, KeyDown/KeyRepeat) chamam isto via
+  // _focusTop/_focusHero/_focusChip/_focusRow. Faixa destino
+  // montada + item montado e canRequestFocus = requestFocus
+  // DIRETO no item da faixa, um toque = uma faixa. Destino
+  // ainda não montado (fileira reciclada) cai no retry com
+  // rolagem controlada de _requestFocus — nunca na travessia
+  // geométrica automática (consumida em _consumeHomeArrows).
+  bool _directBandFocus(String bandId, FocusNode itemNode) {
+    _setPending(itemNode);
+    if (_bandNode(bandId).context != null &&
+        itemNode.context != null &&
+        itemNode.canRequestFocus) {
+      itemNode.requestFocus();
+      return itemNode.hasFocus;
+    }
+    return false;
+  }
+
   // Update de catálogo não acumula nós de cards que saíram:
   // descarta só nó solto da árvore, sem foco e sem destino
   // pendente da matriz.
@@ -15060,6 +15090,37 @@ class _HomePageState extends State<HomePage> {
     ];
     for (final k in dead) {
       _cardNodes.remove(k)?.dispose();
+    }
+    // Faixas/chips que saíram do catálogo: limpa só nó solto,
+    // sem foco (descendente focado mantém a faixa viva) e sem
+    // destino pendente. Nó de faixa/item presente nunca sai.
+    final validBands = <String>{
+      'topo',
+      'hero',
+      'categorias',
+      for (final r in _homeRows) r.id,
+    };
+    final deadBands = [
+      for (final e in _bandNodes.entries)
+        if (!validBands.contains(e.key) &&
+            e.value.context == null &&
+            !e.value.hasFocus)
+          e.key,
+    ];
+    for (final k in deadBands) {
+      _bandNodes.remove(k)?.dispose();
+    }
+    final validChips = {for (final c in _chips) c.$1};
+    final deadChips = [
+      for (final e in _chipNodes.entries)
+        if (!validChips.contains(e.key) &&
+            e.value.context == null &&
+            !e.value.hasFocus &&
+            e.value != _pendingNode)
+          e.key,
+    ];
+    for (final k in deadChips) {
+      _chipNodes.remove(k)?.dispose();
     }
   }
 
@@ -15098,7 +15159,7 @@ class _HomePageState extends State<HomePage> {
         _scrollRowToCol(rowId, col, horizontal);
       }
       final ctx = node.context;
-      if (ctx != null) {
+      if (ctx != null && node.canRequestFocus) {
         node.requestFocus();
         if (node.hasFocus && _pendingNode == node) _pendingNode = null;
         if (!rechecked && rowId != null && col != null) {
@@ -15172,10 +15233,7 @@ class _HomePageState extends State<HomePage> {
       if (_scroll.hasClients && _scroll.offset > 0) _scroll.jumpTo(0);
     });
     final token = ++_focusToken;
-    _setPending(_topNodes[_topIdx]);
-    if (_topNodes[_topIdx].context != null) {
-      _topNodes[_topIdx].requestFocus();
-    }
+    _directBandFocus('topo', _topNodes[_topIdx]);
     _requestFocus(_topNodes[_topIdx], token);
   }
 
@@ -15190,10 +15248,7 @@ class _HomePageState extends State<HomePage> {
       if (_scroll.hasClients && _scroll.offset > 0) _scroll.jumpTo(0);
     });
     final token = ++_focusToken;
-    _setPending(_heroNodes[_heroIdx]);
-    if (_heroNodes[_heroIdx].context != null) {
-      _heroNodes[_heroIdx].requestFocus();
-    }
+    _directBandFocus('hero', _heroNodes[_heroIdx]);
     _requestFocus(_heroNodes[_heroIdx], token);
   }
 
@@ -15227,10 +15282,7 @@ class _HomePageState extends State<HomePage> {
       }
     }
     final token = ++_focusToken;
-    _setPending(_chipNode(_chipIdx));
-    if (_chipNode(_chipIdx).context != null) {
-      _chipNode(_chipIdx).requestFocus();
-    }
+    _directBandFocus('categorias', _chipNode(_chipIdx));
     _requestFocus(_chipNode(_chipIdx), token);
   }
 
@@ -15536,10 +15588,7 @@ class _HomePageState extends State<HomePage> {
     _scheduleHomeScroll(3 + rowIdx, () => _scrollHomeToRow(rowIdx));
     _scrollRowToCol(title, c, horizontal);
     final token = ++_focusToken;
-    _setPending(_cardNode(title, c));
-    if (_cardNode(title, c).context != null) {
-      _cardNode(title, c).requestFocus();
-    }
+    _directBandFocus(title, _cardNode(title, c));
     _requestFocus(_cardNode(title, c), token, 0, title, c, horizontal);
   }
 
@@ -15564,6 +15613,9 @@ class _HomePageState extends State<HomePage> {
       n.dispose();
     }
     for (final n in _cardNodes.values) {
+      n.dispose();
+    }
+    for (final n in _bandNodes.values) {
       n.dispose();
     }
     for (final c in _rowScrolls.values) {
@@ -15907,9 +15959,17 @@ class _HomePageState extends State<HomePage> {
   // ordem de leitura p/ Tab/leitor de tela. As SETAS continuam
   // consumidas pela matriz única (_consumeHomeArrows), então a
   // travessia geométrica não anda junto nem compete com ela.
-  Widget _section(Widget child) => FocusTraversalGroup(
-        policy: ReadingOrderTraversalPolicy(),
-        child: child,
+  Widget _section(Widget child, String bandId) => Focus(
+        // Âncora estável da faixa p/ o bypass vertical: não
+        // recebe foco ela mesma (canRequestFocus/skipTraversal),
+        // só agrupa os itens e prova que a faixa está montada.
+        focusNode: _bandNode(bandId),
+        canRequestFocus: false,
+        skipTraversal: true,
+        child: FocusTraversalGroup(
+          policy: ReadingOrderTraversalPolicy(),
+          child: child,
+        ),
       );
 
   Widget row(_HomeRow r, int rowIdx) {
@@ -15938,89 +15998,93 @@ class _HomePageState extends State<HomePage> {
     // recicla a fileira e a mesma GlobalKey aparecia duas vezes no
     // mesmo frame — exceção de build, e a fileira virava a faixa
     // azul só com "Cinemax" (ErrorWidget) no meio da Home.
-    return _section(RepaintBoundary(
-      child: ColoredBox(
-        color: opaqueBg,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              // Título com altura fixa: fileira = 44 + 288 = 332
-              // exatos (conta da rolagem vertical).
-              height: 44,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(tvSafeX, 14, tvSafeX, 2),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        r.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppType.rowTitle(fg),
-                      ),
+    return _section(
+        RepaintBoundary(
+          child: ColoredBox(
+            color: opaqueBg,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  // Título com altura fixa: fileira = 44 + 288 = 332
+                  // exatos (conta da rolagem vertical).
+                  height: 44,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(tvSafeX, 14, tvSafeX, 2),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            r.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppType.rowTitle(fg),
+                          ),
+                        ),
+                        if (r.id == 'continuar')
+                          Text(
+                            'Segure OK p/ remover',
+                            style: TextStyle(fontSize: 13, color: muted),
+                          ),
+                      ],
                     ),
-                    if (r.id == 'continuar')
-                      Text(
-                        'Segure OK p/ remover',
-                        style: TextStyle(fontSize: 13, color: muted),
-                      ),
-                  ],
+                  ),
                 ),
-              ),
+                SizedBox(
+                  // Vertical: 272 do card + respiro. Continuar
+                  // horizontal: 130,5 da capa + respiro. Escala 1.06 e
+                  // borda inteiras nos dois (sem corte no zoom).
+                  height: horizontal ? 164 : 288,
+                  child: ListView.builder(
+                    controller: _rowScroll(title),
+                    scrollDirection: Axis.horizontal,
+                    // clipChildren/clipToPadding desligados (pedido
+                    // dele): o foco ampliado não corta nas extremidades.
+                    clipBehavior: Clip.none,
+                    physics: const ClampingScrollPhysics(),
+                    // 700 (pedido dele): o 1º card e os vizinhos não
+                    // desmontam ao entrar na faixa. Preço no Lite:
+                    // ~5 cards extras por fileira visível, capa com
+                    // decode pequeno e cache de imagem limitado.
+                    cacheExtent: 700,
+                    // Largura fixa por card: a extensão total da fileira
+                    // é exata desde o primeiro frame, então rolar até o
+                    // fim (inclusive "Ver tudo") nunca fica curto nem
+                    // esconde o card focado fora da margem lateral.
+                    itemExtent: _stepFor(title),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: tvSafeX - 6),
+                    // Último card é "Ver tudo": o foco nunca some no fim
+                    // da fileira; OK abre a categoria inteira.
+                    itemCount: shown + (r.hasSeeAll ? 1 : 0),
+                    itemBuilder: (_, i) => i >= shown
+                        ? _seeAllCard(r, i, rowIdx)
+                        : Poster(
+                            key: ValueKey(cardKeys[i]),
+                            item: list[i],
+                            width: _widthFor(title),
+                            horizontal: horizontal,
+                            showNameBelow: !horizontal,
+                            scaleOnFocus: true,
+                            focusScale: 1.06,
+                            tvFocusStyle: true,
+                            focusNode: _cardNode(title, i),
+                            ensureVisibleOnFocus: false,
+                            onLongPress: r.id == 'continuar'
+                                ? () => _removeContinueItem(list[i])
+                                : null,
+                            onFocus: () => _cardFocused(title, list, i, rowIdx,
+                                horizontal: horizontal),
+                            onTap: () =>
+                                _tapRowItem(r.title, list, i, live: live),
+                          ),
+                  ),
+                ),
+              ],
             ),
-            SizedBox(
-              // Vertical: 272 do card + respiro. Continuar
-              // horizontal: 130,5 da capa + respiro. Escala 1.06 e
-              // borda inteiras nos dois (sem corte no zoom).
-              height: horizontal ? 164 : 288,
-              child: ListView.builder(
-                controller: _rowScroll(title),
-                scrollDirection: Axis.horizontal,
-                // clipChildren/clipToPadding desligados (pedido
-                // dele): o foco ampliado não corta nas extremidades.
-                clipBehavior: Clip.none,
-                physics: const ClampingScrollPhysics(),
-                // 700 (pedido dele): o 1º card e os vizinhos não
-                // desmontam ao entrar na faixa. Preço no Lite:
-                // ~5 cards extras por fileira visível, capa com
-                // decode pequeno e cache de imagem limitado.
-                cacheExtent: 700,
-                // Largura fixa por card: a extensão total da fileira
-                // é exata desde o primeiro frame, então rolar até o
-                // fim (inclusive "Ver tudo") nunca fica curto nem
-                // esconde o card focado fora da margem lateral.
-                itemExtent: _stepFor(title),
-                padding: const EdgeInsets.symmetric(horizontal: tvSafeX - 6),
-                // Último card é "Ver tudo": o foco nunca some no fim
-                // da fileira; OK abre a categoria inteira.
-                itemCount: shown + (r.hasSeeAll ? 1 : 0),
-                itemBuilder: (_, i) => i >= shown
-                    ? _seeAllCard(r, i, rowIdx)
-                    : Poster(
-                        key: ValueKey(cardKeys[i]),
-                        item: list[i],
-                        width: _widthFor(title),
-                        horizontal: horizontal,
-                        showNameBelow: !horizontal,
-                        scaleOnFocus: true,
-                        focusScale: 1.06,
-                        tvFocusStyle: true,
-                        focusNode: _cardNode(title, i),
-                        ensureVisibleOnFocus: false,
-                        onLongPress: r.id == 'continuar'
-                            ? () => _removeContinueItem(list[i])
-                            : null,
-                        onFocus: () => _cardFocused(title, list, i, rowIdx,
-                            horizontal: horizontal),
-                        onTap: () => _tapRowItem(r.title, list, i, live: live),
-                      ),
-              ),
-            ),
-          ],
+          ),
         ),
-      ),
-    ));
+        r.id);
   }
 
   // Seção vazia (sem lista ou sem itens do tipo): o título continua
@@ -16169,96 +16233,108 @@ class _HomePageState extends State<HomePage> {
         );
     Color iconColor(bool f) => f ? onFocusAccent : fg;
     final profileName = AppState.profile?.name ?? '';
-    return _section(RepaintBoundary(
-      child: Container(
-        height: 58,
-        color: opaqueBg,
-        padding: const EdgeInsets.symmetric(horizontal: tvSafeX),
-        child: Row(
-          children: [
-            _topItem(
-              0,
-              'inicio',
-              (f) => Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Image.asset('assets/icon.png',
-                      width: 28,
-                      height: 28,
-                      errorBuilder: (_, __, ___) => Icon(Icons.movie_outlined,
-                          size: 28, color: iconColor(f))),
-                  const SizedBox(width: 8),
-                  Text('Cinemax',
-                      style: TextStyle(
-                          fontSize: 19,
-                          fontWeight: FontWeight.w800,
-                          color: iconColor(f))),
-                ],
-              ),
-            ),
-            const Spacer(),
-            Container(
-              padding: const EdgeInsets.all(4),
-              decoration: BoxDecoration(
-                color: panel,
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _topItem(1, 'movie', (f) => Text('Filmes', style: label(f))),
-                  _topItem(2, 'series', (f) => Text('Séries', style: label(f))),
-                  _topItem(3, 'live', (f) => Text('Ao vivo', style: label(f))),
-                  _topItem(4, 'search',
-                      (f) => Icon(Icons.search, size: 22, color: iconColor(f))),
-                ],
-              ),
-            ),
-            const Spacer(),
-            _topItem(
-                5,
-                'favs',
-                (f) => Icon(Icons.bookmark_outline,
-                    size: 24, color: iconColor(f))),
-            _topItem(
-              6,
-              'profile',
-              (f) => Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  CircleAvatar(
-                    radius: 13,
-                    backgroundColor: deep,
-                    child: Text(
-                      profileName.isEmpty
-                          ? '?'
-                          : profileName.characters.first.toUpperCase(),
-                      style: TextStyle(
-                          color: fg, fontSize: 12, fontWeight: FontWeight.w700),
-                    ),
+    return _section(
+        RepaintBoundary(
+          child: Container(
+            height: 58,
+            color: opaqueBg,
+            padding: const EdgeInsets.symmetric(horizontal: tvSafeX),
+            child: Row(
+              children: [
+                _topItem(
+                  0,
+                  'inicio',
+                  (f) => Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Image.asset('assets/icon.png',
+                          width: 28,
+                          height: 28,
+                          errorBuilder: (_, __, ___) => Icon(
+                              Icons.movie_outlined,
+                              size: 28,
+                              color: iconColor(f))),
+                      const SizedBox(width: 8),
+                      Text('Cinemax',
+                          style: TextStyle(
+                              fontSize: 19,
+                              fontWeight: FontWeight.w800,
+                              color: iconColor(f))),
+                    ],
                   ),
-                  if (profileName.isNotEmpty) ...[
-                    const SizedBox(width: 7),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 110),
-                      child: Text(profileName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: label(f)),
-                    ),
-                  ],
-                ],
-              ),
+                ),
+                const Spacer(),
+                Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: panel,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _topItem(
+                          1, 'movie', (f) => Text('Filmes', style: label(f))),
+                      _topItem(
+                          2, 'series', (f) => Text('Séries', style: label(f))),
+                      _topItem(
+                          3, 'live', (f) => Text('Ao vivo', style: label(f))),
+                      _topItem(
+                          4,
+                          'search',
+                          (f) => Icon(Icons.search,
+                              size: 22, color: iconColor(f))),
+                    ],
+                  ),
+                ),
+                const Spacer(),
+                _topItem(
+                    5,
+                    'favs',
+                    (f) => Icon(Icons.bookmark_outline,
+                        size: 24, color: iconColor(f))),
+                _topItem(
+                  6,
+                  'profile',
+                  (f) => Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      CircleAvatar(
+                        radius: 13,
+                        backgroundColor: deep,
+                        child: Text(
+                          profileName.isEmpty
+                              ? '?'
+                              : profileName.characters.first.toUpperCase(),
+                          style: TextStyle(
+                              color: fg,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      if (profileName.isNotEmpty) ...[
+                        const SizedBox(width: 7),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 110),
+                          child: Text(profileName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: label(f)),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                _topItem(
+                    7,
+                    'settings',
+                    (f) => Icon(Icons.settings_outlined,
+                        size: 24, color: iconColor(f))),
+              ],
             ),
-            _topItem(
-                7,
-                'settings',
-                (f) => Icon(Icons.settings_outlined,
-                    size: 24, color: iconColor(f))),
-          ],
+          ),
         ),
-      ),
-    ));
+        'topo');
   }
 
   // ---------- dois destaques estáticos ----------
@@ -16471,33 +16547,35 @@ class _HomePageState extends State<HomePage> {
         ),
       );
     }
-    return _section(RepaintBoundary(
-      child: Padding(
-        // Respiro p/ escala+borda do destaque ficarem inteiras.
-        padding: const EdgeInsets.fromLTRB(tvSafeX, 12, tvSafeX, 8),
-        child: Row(
-          children: [
-            _heroCard(0, _featuredItems[0]),
-            const SizedBox(width: 18),
-            if (_featuredItems.length > 1)
-              _heroCard(1, _featuredItems[1])
-            else
-              Expanded(
-                child: Container(
-                  height: 196,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: panel,
-                    borderRadius: BorderRadius.circular(16),
+    return _section(
+        RepaintBoundary(
+          child: Padding(
+            // Respiro p/ escala+borda do destaque ficarem inteiras.
+            padding: const EdgeInsets.fromLTRB(tvSafeX, 12, tvSafeX, 8),
+            child: Row(
+              children: [
+                _heroCard(0, _featuredItems[0]),
+                const SizedBox(width: 18),
+                if (_featuredItems.length > 1)
+                  _heroCard(1, _featuredItems[1])
+                else
+                  Expanded(
+                    child: Container(
+                      height: 196,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: panel,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Text(AppState.countsLabel,
+                          style: TextStyle(fontSize: 15, color: muted)),
+                    ),
                   ),
-                  child: Text(AppState.countsLabel,
-                      style: TextStyle(fontSize: 15, color: muted)),
-                ),
-              ),
-          ],
+              ],
+            ),
+          ),
         ),
-      ),
-    ));
+        'hero');
   }
 
   // ---------- chips de categorias ----------
@@ -16505,78 +16583,81 @@ class _HomePageState extends State<HomePage> {
   // único e previsível); seta só anda entre os chips.
   Widget _chipsRow() {
     if (_chips.isEmpty) return const SizedBox.shrink();
-    return _section(RepaintBoundary(
-      child: SizedBox(
-        height: 54,
-        child: ListView.builder(
-          controller: _chipScroll,
-          scrollDirection: Axis.horizontal,
-          clipBehavior: Clip.none,
-          physics: const ClampingScrollPhysics(),
-          cacheExtent: 700,
-          padding: const EdgeInsets.symmetric(horizontal: tvSafeX - 6),
-          itemCount: _chips.length,
-          itemBuilder: (_, i) {
-            final chip = _chips[i];
-            return Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-              child: FocusBox(
-                focusNode: _chipNode(i),
-                ensureVisibleOnFocus: false,
-                scaleOnFocus: true,
-                focusScale: 1.06,
-                tvFocusStyle: true,
-                onFocus: () {
-                  if (!_adoptFocus(_chipNode(i))) return;
-                  _zone = 2;
-                  _chipIdx = i;
-                  _focusedChipLabel = chip.$1;
-                  TvNav.report(
-                      screen: 'home',
-                      zone: 'categorias',
-                      column: i,
-                      element: chip.$1);
-                },
-                onTap: () {
-                  if (chip.$3 < 0 || chip.$3 >= _homeRows.length) return;
-                  _focusRow(
-                      chip.$3, _rowRemembered[_homeRows[chip.$3].id] ?? 0);
-                },
-                child: Container(
-                  width: _chipWidth(chip.$1) - 12,
-                  alignment: Alignment.center,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  decoration: BoxDecoration(
-                    // Transparente: o fundo do seletor TV
-                    // (#14/#22FFFFFF) é quem pinta o chip.
-                    color: Colors.transparent,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(chip.$2, size: 19, color: fg),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(
-                          chip.$1,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                              color: fg),
-                        ),
+    return _section(
+        RepaintBoundary(
+          child: SizedBox(
+            height: 54,
+            child: ListView.builder(
+              controller: _chipScroll,
+              scrollDirection: Axis.horizontal,
+              clipBehavior: Clip.none,
+              physics: const ClampingScrollPhysics(),
+              cacheExtent: 700,
+              padding: const EdgeInsets.symmetric(horizontal: tvSafeX - 6),
+              itemCount: _chips.length,
+              itemBuilder: (_, i) {
+                final chip = _chips[i];
+                return Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                  child: FocusBox(
+                    focusNode: _chipNode(i),
+                    ensureVisibleOnFocus: false,
+                    scaleOnFocus: true,
+                    focusScale: 1.06,
+                    tvFocusStyle: true,
+                    onFocus: () {
+                      if (!_adoptFocus(_chipNode(i))) return;
+                      _zone = 2;
+                      _chipIdx = i;
+                      _focusedChipLabel = chip.$1;
+                      TvNav.report(
+                          screen: 'home',
+                          zone: 'categorias',
+                          column: i,
+                          element: chip.$1);
+                    },
+                    onTap: () {
+                      if (chip.$3 < 0 || chip.$3 >= _homeRows.length) return;
+                      _focusRow(
+                          chip.$3, _rowRemembered[_homeRows[chip.$3].id] ?? 0);
+                    },
+                    child: Container(
+                      width: _chipWidth(chip.$1) - 12,
+                      alignment: Alignment.center,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      decoration: BoxDecoration(
+                        // Transparente: o fundo do seletor TV
+                        // (#14/#22FFFFFF) é quem pinta o chip.
+                        color: Colors.transparent,
+                        borderRadius: BorderRadius.circular(14),
                       ),
-                    ],
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(chip.$2, size: 19, color: fg),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              chip.$1,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                  color: fg),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                ),
-              ),
-            );
-          },
+                );
+              },
+            ),
+          ),
         ),
-      ),
-    ));
+        'categorias');
   }
 
   IconData _chipIcon(String label) {
