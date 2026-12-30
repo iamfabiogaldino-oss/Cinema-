@@ -84,10 +84,11 @@ class AppType {
       );
 }
 
-/// Temas do Cinemax: Preto (padrão, intacto) e Claro manual
-/// (referência 2026-12-29: fundo cinza-azulado claro, painéis
-/// claros arredondados, texto escuro). Troca em Configurações,
-/// salva em theme_id e persiste ao reabrir. Player sempre preto.
+/// Temas do Cinemax: Azul-marinho bem escuro (padrão, id
+/// 'preto' de sempre, referência 2026-12-30) e Claro manual
+/// (fundo cinza-azulado claro, painéis claros arredondados,
+/// texto escuro). Troca em Configurações, salva em theme_id
+/// e persiste ao reabrir. Player sempre preto.
 class AppPalette {
   const AppPalette({
     required this.id,
@@ -119,17 +120,17 @@ class AppPalette {
 
 const darkPalette = AppPalette(
   id: 'preto',
-  name: 'Preto',
+  name: 'Azul-marinho',
   isDark: true,
-  bgApp: Color(0xFF090B10),
-  bgSurface: Color(0xFF121620),
-  bgSidebar: Color(0xF2090B10),
+  bgApp: Color(0xFF070B24),
+  bgSurface: Color(0xFF101736),
+  bgSidebar: Color(0xF2070B24),
   textPrimary: Color(0xFFF4F6F9),
   textMuted: Color(0xBDF4F6F9),
-  deep: Color(0xFF1B2233),
+  deep: Color(0xFF1B2350),
   glass: Color(0x26FFFFFF),
-  scrim: Color(0xFF090B10),
-  gradient: [Color(0xFF090B10), Color(0xFF0D1018), Color(0xFF121620)],
+  scrim: Color(0xFF070B24),
+  gradient: [Color(0xFF070B24), Color(0xFF0A1030), Color(0xFF101736)],
 );
 
 const lightPalette = AppPalette(
@@ -616,9 +617,7 @@ List<String> titleTagsOf(Item it) {
     }
   }
   final audio = audioLabelOf(it);
-  if (it.variants.length > 1 && it.versionsLabel.isNotEmpty) {
-    tags.add(it.versionsLabel);
-  } else if (audio != 'Áudio não informado') {
+  if (audio != 'Áudio não informado') {
     tags.add(audio);
   }
   if (RegExp(r'\b(4K|UHD|2160P)\b', caseSensitive: false).hasMatch(raw)) {
@@ -689,9 +688,11 @@ class Item {
       imdbId, // tt... quando a lista/Xtream informa (sem scraping)
       backdrop, // arte larga da lista, separada do pôster
       sourceId; // lista dona do item (várias listas ativas)
-  // Versões do MESMO título/episódio (dublado/legendado/dual)
-  // agrupadas num card só; a troca é no player (Versão/Áudio).
-  // Vazio = título sem outra versão. Não vai p/ cache em disco:
+  // Cópias do MESMO título/episódio/canal e do MESMO áudio
+  // vindas de listas diferentes, agrupadas num card só; a troca
+  // é no player (Servidor). Dublado e legendado são cards
+  // separados (pedido do Fábio 2026-12-29: sem troca de versão).
+  // Vazio = título numa lista só. Não vai p/ cache em disco:
   // o agrupamento é refeito ao montar o catálogo.
   final List<Item> variants;
   final Kind kind;
@@ -838,8 +839,18 @@ class Item {
         variants: v,
       );
 
-  /// Todas as versões deste título (ele mesmo + as outras).
+  /// Todas as cópias deste título (ele mesmo + as de outra
+  /// lista, mesmo áudio).
   List<Item> get allVersions => variants.isEmpty ? [this] : variants;
+
+  /// Identidade da VERSÃO exata assistida (dublado/legendado/
+  /// dual): histórico, progresso e assistido são por versão,
+  /// sem misturar. Áudio não informado e ao vivo mantêm o
+  /// contentId de sempre (histórico antigo continua valendo).
+  String get versionId =>
+      kind == Kind.live || audioLabel == 'Áudio não informado'
+          ? contentId
+          : '$contentId|$audioLabel';
 
   /// Listas (servidores) que têm este mesmo título/episódio/canal.
   Set<String> get versionSourceIds => {
@@ -848,21 +859,6 @@ class Item {
       };
 
   bool get hasOtherServer => versionSourceIds.length > 1;
-
-  bool get hasAudioVersions =>
-      allVersions.map((e) => e.audioLabel).toSet().length > 1;
-
-  /// "Dublado • Legendado" quando há mais de uma versão.
-  String get versionsLabel {
-    final labels = <String>[];
-    for (final v in allVersions) {
-      final l = v.audioLabel;
-      if (l != 'Áudio não informado' && !labels.contains(l)) labels.add(l);
-    }
-    return labels.join(' • ');
-  }
-
-  bool get hasVersionChoices => allVersions.length > 1;
 
   Map<String, dynamic> toJson() => {
         'n': name,
@@ -3088,7 +3084,7 @@ Future<List<Item>> loadXtreamEpisodes(Source s, String pwd, Item show) async {
         // Áudio da entrada da série (dublado/legendado) vai no
         // grupo do episódio: cleanSeriesName apaga o marcador do
         // nome e o episódio nascia "áudio não informado" dos dois
-        // lados — o seletor Versão nunca aparecia p/ série Xtream.
+        // lados — dublado e legendado se misturavam no Continuar.
         group: audioLabelOf(show) == 'Áudio não informado'
             ? show.group
             : '${show.group} • ${audioLabelOf(show)}',
@@ -3181,11 +3177,16 @@ Future<List<Item>> loadSeriesEpisodesMerged(Item it) async {
   final titleKey = seriesKey(it.series.isNotEmpty ? it.series : it.name);
   final catalog = AppState.catalog;
   final merged = <Item>[];
-  // mesmo episódio em dublado e legendado: um item só, com as
-  // versões dentro (troca no player), sem cortar nenhuma
+  // Só a versão aberta (dublado continua dublado, legendado
+  // continua legendado): episódio da outra versão não entra,
+  // nem misturado nem como troca no player. O mesmo episódio
+  // na outra lista (mesmo áudio) vira servidor dentro do item.
+  bool sameVersion(Item e) =>
+      it.audioLabel == 'Áudio não informado' || e.audioLabel == it.audioLabel;
   final epVersions = <String, List<Item>>{};
   void addAll(List<Item> eps) {
     for (final e in eps) {
+      if (!sameVersion(e)) continue;
       if (e.episode > 0) {
         final list = epVersions['${e.season}x${e.episode}'] ??= [];
         if (!list.any((x) => x.key == e.key)) list.add(e);
@@ -3197,14 +3198,16 @@ Future<List<Item>> loadSeriesEpisodesMerged(Item it) async {
 
   String yearOf(Item e) => _yearAnyRe.firstMatch(e.name)?.group(0) ?? '';
 
-  // irmãs Xtream: mesmo título limpo e mesmo ano (quando
-  // informado), TODAS as versões (dublado/legendado/dual e
-  // temporadas separadas) — a aberta primeiro
+  // irmãs Xtream: mesmo título limpo, mesmo ano (quando
+  // informado) e MESMA versão (dublado/legendado/dual) —
+  // temporadas separadas e a mesma série na outra lista;
+  // a aberta primeiro. A outra versão é outro card.
   final siblings = <Item>[
     if (it.xtreamSeriesId.isNotEmpty) it,
     for (final e in catalog?.seriesEntriesByTitle[titleKey] ?? const <Item>[])
       if (!(e.xtreamSeriesId == it.xtreamSeriesId &&
               e.sourceId == it.sourceId) &&
+          sameVersion(e) &&
           (yearOf(e).isEmpty || yearOf(it).isEmpty || yearOf(e) == yearOf(it)))
         e,
   ].take(24).toList();
@@ -3234,13 +3237,20 @@ Future<List<Item>> loadSeriesEpisodesMerged(Item it) async {
     }
   }
   // episódios M3U do catálogo completam o que o Xtream não trouxe
-  // (já vêm agrupados por versão; desmonta p/ reunir com Xtream)
+  // (desmonta as cópias de servidor p/ reunir com Xtream;
+  // addAll filtra a outra versão)
   addAll([
     for (final e in catalog?.episodesBySeries[titleKey] ?? const <Item>[])
       ...e.allVersions,
   ]);
   for (final g in epVersions.values) {
-    merged.add(_groupVersions(g));
+    final multiSource =
+        g.map((e) => e.sourceId).where((x) => x.isNotEmpty).toSet().length > 1;
+    if (multiSource) {
+      merged.add(_groupVersions(g));
+    } else {
+      merged.addAll(g);
+    }
   }
   if (merged.isEmpty && primaryError != null) throw primaryError!;
   merged.sort(
@@ -3458,20 +3468,11 @@ class Catalog {
       };
 }
 
-/// Ordem de preferência da versão que abre primeiro no card:
-/// Dual Áudio, Dublado, Legendado, não informado.
-int _audioRank(Item i) => switch (i.audioLabel) {
-      'Dual Áudio' => 0,
-      'Dublado' => 1,
-      'Legendado' => 2,
-      _ => 3,
-    };
-
-/// Agrupa versões do mesmo título/episódio/canal (dublado/
-/// legendado/dual e/ou o mesmo conteúdo vindo de listas
-/// diferentes) num item só, com todas as cópias em
-/// [Item.variants] — nenhuma versão/servidor é cortado do
-/// catálogo; a troca é no player (Versão/Servidor).
+/// Agrupa cópias do mesmo título/episódio/canal e do MESMO
+/// áudio vindas de listas diferentes num item só, com todas
+/// as cópias em [Item.variants] — nenhum servidor é cortado
+/// do catálogo; a troca é no player (Servidor). Dublado e
+/// legendado nunca entram no mesmo grupo: são cards separados.
 Item _groupVersions(List<Item> group) {
   final seenKeys = <String>{};
   group = [
@@ -3479,15 +3480,9 @@ Item _groupVersions(List<Item> group) {
       if (seenKeys.add(e.key)) e,
   ];
   if (group.length < 2) return group.first;
-  final indexed = <(int, Item)>[
-    for (var i = 0; i < group.length; i++) (i, group[i]),
-  ]..sort((a, b) {
-      final r = _audioRank(a.$2).compareTo(_audioRank(b.$2));
-      return r != 0 ? r : a.$1.compareTo(b.$1);
-    });
-  final versions = [for (final e in indexed) e.$2];
+  final versions = group;
   var rep = versions.first;
-  // capa boa de qualquer versão fica no card agrupado
+  // capa boa de qualquer cópia fica no card agrupado
   for (final v in versions.skip(1)) {
     rep = rep.withArtwork(
       logo: isBadArtworkUrl(rep.logo, backdrop: false) &&
@@ -3518,24 +3513,6 @@ String sourceNameOf(Item it) {
     if (s.id == it.sourceId) return s.name;
   }
   return it.sourceId.startsWith('remote_') ? 'Lista do painel' : 'Outra lista';
-}
-
-/// Rótulo da versão no seletor do player; mesmo áudio repetido
-/// (ex.: Dublado HD e Dublado 4K) ganha a qualidade p/ distinguir.
-String versionLabelOf(Item v, List<Item> all) {
-  final base = v.audioLabel;
-  if (all.where((e) => e.audioLabel == base).length < 2) return base;
-  final t = ' ${v.name} ${v.group} '.toUpperCase();
-  final q = RegExp(r'\b(4K|UHD|2160P)\b').hasMatch(t)
-      ? '4K'
-      : RegExp(r'\b(FHD|1080P)\b').hasMatch(t)
-          ? 'Full HD'
-          : RegExp(r'\b(HD|720P)\b').hasMatch(t)
-              ? 'HD'
-              : RegExp(r'\b(SD|480P)\b').hasMatch(t)
-                  ? 'SD'
-                  : '';
-  return q.isEmpty ? '$base (outra fonte)' : '$base $q';
 }
 
 Catalog buildCatalog(List<Item> items) {
@@ -3586,9 +3563,10 @@ Catalog buildCatalog(List<Item> items) {
       live.add(best);
     }
   }
-  // Filmes: dublado/legendado/dual do mesmo título+ano viram um
-  // card só (versões dentro dele, troca no player). Título
-  // diferente não mistura: a chave é o contentId normalizado.
+  // Filmes: dublado/legendado/dual do mesmo título+ano são
+  // cards SEPARADOS (sem troca de versão). Só o mesmo filme,
+  // mesmo áudio, vindo de outra lista vira um card com
+  // servidores. Título diferente não mistura.
   final movies = <Item>[];
   final movieGroups = <String, List<Item>>{};
   final movieOrder = <String>[];
@@ -3634,24 +3612,36 @@ Catalog buildCatalog(List<Item> items) {
     ];
     for (final g in subgroups) {
       if (g.isEmpty) continue;
-      final flat = [for (final e in g) ...e.allVersions];
-      final multiAudio = flat.map((e) => e.audioLabel).toSet().length > 1;
-      final multiSource = flat
-              .map((e) => e.sourceId)
-              .where((s) => s.isNotEmpty)
-              .toSet()
-              .length >
-          1;
-      if (!multiAudio && !multiSource) {
-        movies.addAll(g); // sem outra versão/servidor: como hoje
-      } else {
-        movies.add(_groupVersions(flat));
+      // separa por versão: dublado num card, legendado noutro,
+      // dual noutro; dentro da mesma versão, outra lista vira
+      // servidor do mesmo card
+      final byAudio = <String, List<Item>>{};
+      final audioOrder = <String>[];
+      for (final e in g) {
+        if (!byAudio.containsKey(e.audioLabel)) audioOrder.add(e.audioLabel);
+        (byAudio[e.audioLabel] ??= []).add(e);
+      }
+      for (final audio in audioOrder) {
+        final same = byAudio[audio]!;
+        final flat = [for (final e in same) ...e.allVersions];
+        final multiSource = flat
+                .map((e) => e.sourceId)
+                .where((s) => s.isNotEmpty)
+                .toSet()
+                .length >
+            1;
+        if (multiSource) {
+          movies.add(_groupVersions(flat));
+        } else {
+          movies.addAll(same);
+        }
       }
     }
   }
-  // Séries: card único por série (dedupeSeries) e, quando a lista
-  // separa dublado/legendado em entradas próprias (Xtream), os
-  // cards do mesmo título+ano se juntam num só com as versões.
+  // Séries: card único por série E por versão (dedupeSeries);
+  // dublado e legendado são cards separados. Só a mesma série,
+  // mesma versão, vinda de outra lista vira um card com
+  // servidores.
   final seriesCards = dedupeSeries(seriesRaw);
   final series = <Item>[];
   final seriesGroups = <String, List<Item>>{};
@@ -3659,7 +3649,7 @@ Catalog buildCatalog(List<Item> items) {
   String seriesGroupKey(Item i) {
     final title = seriesKey(i.series.isNotEmpty ? i.series : i.name);
     final year = _yearAnyRe.firstMatch(i.name)?.group(0) ?? '';
-    return '$title|$year';
+    return '$title|$year|${i.audioLabel}';
   }
 
   for (final i in seriesCards) {
@@ -3669,21 +3659,20 @@ Catalog buildCatalog(List<Item> items) {
   }
   for (final k in seriesOrder) {
     final g = seriesGroups[k]!;
-    final known = g
-        .map((e) => e.audioLabel)
-        .where((l) => l != 'Áudio não informado')
-        .toSet();
     final multiSource =
         g.map((e) => e.sourceId).where((s) => s.isNotEmpty).toSet().length > 1;
-    if (g.length == 1 || (known.length < 2 && !multiSource)) {
+    if (g.length == 1 || !multiSource) {
       series.addAll(g);
     } else {
       series.add(_groupVersions(g));
     }
   }
-  // identidade estável aponta p/ o card agrupado (Continuar etc.)
+  // identidade estável aponta p/ um card do título (leitura
+  // antiga); a versão exata é resolvida por áudio em
+  // exactCatalogVersion — byContentId sozinho misturava
+  // dublado com legendado no Continuar.
   for (final i in [...movies, ...series]) {
-    if (i.variants.isNotEmpty) byContentId[i.contentId] = i;
+    if (i.variants.isNotEmpty) byContentId.putIfAbsent(i.contentId, () => i);
   }
   final byKind = <String, List<Item>>{
     'live': live,
@@ -3699,9 +3688,9 @@ Catalog buildCatalog(List<Item> items) {
     for (final i in e.value) {
       gs.add(i.group);
       (groupItems['$kindIdx|${i.group}'] ??= []).add(i);
-      // versão em outra categoria (ex.: Filmes Legendados): o
-      // mesmo card agrupado aparece lá também, sem duplicar na
-      // mesma fileira nem esvaziar a categoria
+      // cópia de outra lista em outra categoria: o mesmo card
+      // aparece lá também, sem duplicar na mesma fileira nem
+      // esvaziar a categoria
       for (final v in i.variants) {
         if (v.group == i.group) continue;
         gs.add(v.group);
@@ -3714,15 +3703,17 @@ Catalog buildCatalog(List<Item> items) {
     groups[e.key] = gs.toList()..sort();
   }
   groups['all'] = const [];
-  // episódios por série, ordenados; o mesmo episódio em versão
-  // dublada e legendada vira um item só com as versões dentro
+  // episódios por série, ordenados; dublado e legendado do
+  // mesmo episódio ficam separados — só a cópia da outra
+  // lista (mesmo áudio) vira servidor dentro do episódio
   final episodesBySeries = <String, List<Item>>{};
   final epGroups = <String, Map<String, List<Item>>>{};
   for (final e in seriesRaw) {
     if (e.url.isEmpty) continue;
     final k = seriesKey(e.series.isNotEmpty ? e.series : e.name);
     if (e.episode > 0) {
-      ((epGroups[k] ??= {})['${e.season}x${e.episode}'] ??= []).add(e);
+      ((epGroups[k] ??= {})['${e.season}x${e.episode}|${e.audioLabel}'] ??= [])
+          .add(e);
     } else {
       (episodesBySeries[k] ??= []).add(e);
     }
@@ -3730,19 +3721,22 @@ Catalog buildCatalog(List<Item> items) {
   epGroups.forEach((k, byEp) {
     final list = episodesBySeries[k] ??= [];
     for (final g in byEp.values) {
-      final grouped = _groupVersions(g);
-      list.add(grouped);
-      if (grouped.variants.isNotEmpty) {
-        byContentId[grouped.contentId] = grouped;
+      final multiSource =
+          g.map((e) => e.sourceId).where((x) => x.isNotEmpty).toSet().length >
+              1;
+      if (multiSource) {
+        list.add(_groupVersions(g));
+      } else {
+        list.addAll(g);
       }
     }
   });
   for (final list in episodesBySeries.values) {
-    list.sort(
-      (a, b) => a.season != b.season
-          ? a.season.compareTo(b.season)
-          : a.episode.compareTo(b.episode),
-    );
+    list.sort((a, b) {
+      if (a.season != b.season) return a.season.compareTo(b.season);
+      if (a.episode != b.episode) return a.episode.compareTo(b.episode);
+      return a.audioLabel.compareTo(b.audioLabel);
+    });
   }
   final searchPool = [...series, ...movies];
   final byTitle = <String, List<Item>>{};
@@ -4774,12 +4768,14 @@ class AppState {
     return out;
   }
 
-  /// Pôster 2:3 de filme/série depende das DUAS fontes:
-  /// 1) TMDB confiável (quando já resolvido) substitui/melhorar;
-  /// 2) pôster válido da lista entra logo em seguida e é o que
-  /// aparece imediatamente enquanto o TMDB não resolve, sem chave,
-  /// sem correspondência ou se a imagem TMDB falhar.
-  /// Placeholder só se lista e TMDB não tiverem imagem utilizável.
+  /// Pôster 2:3 de filme/série depende da LISTA e do TMDB
+  /// JUNTOS (regra reafirmada pelo Fábio): arte boa/presente
+  /// da lista entra primeiro; TMDB completa/melhorando quando
+  /// a lista não tem, tem arte quebrada/proporção errada (o
+  /// probe descarta e cai p/ próxima candidata) ou falha.
+  /// Nunca TMDB sozinho apagando a da lista: Item.logo fica
+  /// preservado e sempre é candidata. Placeholder só se
+  /// lista e TMDB não tiverem imagem utilizável.
   /// Ao vivo mantém logo da lista/EPG.
   static List<String> posterCandidates(Item it) {
     final out = <String>[];
@@ -4796,6 +4792,16 @@ class AppState {
       return out;
     }
     final meta = MetadataCache.forItem(it);
+    // 1) Lista: capa própria boa/presente primeiro; mesmo
+    // título em outra lista ativa doa a capa que esta não tem
+    // (ano diferente não doa).
+    add(it.logo, tmdbOnly: false);
+    for (final other in _sameTitleItems(it)) {
+      add(other.logo, tmdbOnly: false);
+    }
+    // 2) TMDB completando/melhorando: pôster e alternativas
+    // entram como fallback imediato se a arte da lista
+    // falhar, for placeholder ou tiver proporção errada.
     add(meta?.poster, tmdbOnly: true);
     final alts = meta?.altPosters ?? const <String>[];
     if (alts.length > 1 &&
@@ -4809,21 +4815,13 @@ class AppState {
     for (final a in alts) {
       add(a, tmdbOnly: true);
     }
-    // Fallback imediato e permanente da lista: nunca apagado pela
-    // sanitização do cache TMDB (fica em Item.logo).
-    add(it.logo, tmdbOnly: false);
-    // Mesmo título em outra lista ativa pode ter a capa que esta
-    // não tem (várias listas ao mesmo tempo): entra depois da
-    // própria, antes do placeholder. Ano diferente não doa.
-    for (final other in _sameTitleItems(it)) {
-      add(other.logo, tmdbOnly: false);
-    }
-    // Sem pôster em nenhuma fonte: arte larga da lista ainda é
-    // melhor que placeholder (probe usa contain se precisar).
+    // 3) Arte larga das duas fontes por último (contain no
+    // probe), antes do placeholder.
     add(it.backdrop, tmdbOnly: false);
     for (final other in _sameTitleItems(it)) {
       add(other.backdrop, tmdbOnly: false);
     }
+    add(meta?.backdrop, tmdbOnly: true);
     if (out.isEmpty) {
       // Último recurso: capa da lista mesmo fora do padrão ideal.
       // Placeholder só quando não existe imagem utilizável nenhuma.
@@ -4833,9 +4831,12 @@ class AppState {
     return out;
   }
 
-  /// Backdrop/still 16:9: TMDB primeiro; backdrop da lista como
-  /// fallback quando existir. Logo da lista só entra se parecer
-  /// arte larga, p/ não esticar pôster vertical no Hero/detalhes.
+  /// Backdrop/still 16:9 também é lista + TMDB juntos: arte
+  /// larga boa da lista primeiro, TMDB (backdrop/still do
+  /// episódio) completando/melhorando como fallback, e
+  /// pôster das duas fontes por último. Logo da lista só
+  /// entra cedo se parecer arte larga, p/ não esticar pôster
+  /// vertical no Hero/detalhes.
   static List<String> backdropCandidates(Item it) {
     final out = <String>[];
     void add(String? u, {required bool tmdbOnly}) {
@@ -4855,6 +4856,19 @@ class AppState {
       return out;
     }
     final meta = MetadataCache.forItem(it);
+    // 1) Lista: backdrop próprio e de outra lista ativa.
+    add(it.backdrop, tmdbOnly: false);
+    if (_backdropHintRe.hasMatch(it.logo)) {
+      add(it.logo, tmdbOnly: false);
+    }
+    for (final other in _sameTitleItems(it)) {
+      add(other.backdrop, tmdbOnly: false);
+      if (_backdropHintRe.hasMatch(other.logo)) {
+        add(other.logo, tmdbOnly: false);
+      }
+    }
+    // 2) TMDB completando: still do episódio, backdrop e
+    // alternativas como fallback se a arte da lista falhar.
     if (it.kind == Kind.series && it.episode > 0) {
       add(meta?.episodeStills['${it.season}x${it.episode}'], tmdbOnly: true);
     }
@@ -4862,22 +4876,11 @@ class AppState {
     for (final a in meta?.altBackdrops ?? const <String>[]) {
       add(a, tmdbOnly: true);
     }
-    add(it.backdrop, tmdbOnly: false);
-    if (_backdropHintRe.hasMatch(it.logo)) {
-      add(it.logo, tmdbOnly: false);
-    }
-    // Outra lista com o mesmo título pode ter a arte larga.
-    for (final other in _sameTitleItems(it)) {
-      add(other.backdrop, tmdbOnly: false);
-      if (_backdropHintRe.hasMatch(other.logo)) {
-        add(other.logo, tmdbOnly: false);
-      }
-    }
-    // Continuar assistindo/destaque sem arte larga: pôster TMDB e
-    // capa da lista entram por último (contain, sem distorcer),
-    // em vez de card vazio tendo capa do título.
-    add(meta?.poster, tmdbOnly: true);
+    // 3) Sem arte larga em nenhuma fonte: capa da lista e
+    // pôster TMDB por último (contain, sem distorcer), em
+    // vez de card vazio tendo capa do título.
     add(it.logo, tmdbOnly: false);
+    add(meta?.poster, tmdbOnly: true);
     return out;
   }
 
@@ -4898,8 +4901,13 @@ class AppState {
     return _watched!;
   }
 
+  /// Assistido por versão exata. Registro antigo (sem versão,
+  /// de quando dublado/legendado se misturavam) continua
+  /// valendo como estava até marcar/desmarcar de novo — aí
+  /// grava só na versão tocada e o legado daquele episódio sai.
   static bool isWatched(Item it) =>
-      it.kind == Kind.series && watched.contains(it.contentId);
+      it.kind == Kind.series &&
+      (watched.contains(it.versionId) || watched.contains(it.contentId));
 
   /// Marca/desmarca episódio como assistido (salvo por perfil).
   /// Marcar limpa o progresso: sai do Continuar e o próximo episódio
@@ -4907,15 +4915,18 @@ class AppState {
   static void setWatched(Item it, bool value) {
     if (it.kind != Kind.series) return;
     if (value) {
-      watched.add(it.contentId);
-      _progressMs['${pid}_${it.contentId}'] = (0, durationMsOf(it));
+      watched.add(it.versionId);
+      watched.remove(it.contentId); // legado misturado vira exato
+      _progressMs['${pid}_${it.versionId}'] = (0, durationMsOf(it));
       for (final k in [_stableKey(it), _legacyKey(it)]) {
         prefs.remove('progms2_${pid}_$k');
       }
+      history.remove(it.versionId);
       history.remove(it.contentId);
       history.remove(it.key);
       prefs.setStringList('hist_$pid', history);
     } else {
+      watched.remove(it.versionId);
       watched.remove(it.contentId);
     }
     prefs.setStringList('watched_$pid', watched.toList());
@@ -4934,24 +4945,28 @@ class AppState {
   /// Remove UM item do Continuar assistindo: sai do histórico e o
   /// progresso é apagado (senão o card voltava no próximo build).
   static void removeFromHistory(Item it) {
+    // remove só esta versão do Continuar; a outra versão do
+    // mesmo título/episódio fica
     history
-      ..remove(it.contentId)
+      ..remove(it.versionId)
       ..remove(it.key);
     prefs.setStringList('hist_$pid', history);
-    _progressMs.remove('${pid}_${it.contentId}');
+    _progressMs.remove('${pid}_${it.versionId}');
     for (final k in [_stableKey(it), _legacyKey(it)]) {
       prefs.remove('progms2_${pid}_$k');
       prefs.remove('durms2_${pid}_$k');
     }
     prefs.remove('contitem_${pid}_${_stableKey(it)}');
+    _rememberedCache.remove('${pid}_${it.versionId}');
   }
 
   /// Apaga TODO o histórico do Continuar assistindo deste perfil
   /// (histórico + progresso + itens lembrados). Favoritos ficam.
   static void clearHistory() {
     for (final k in List<String>.of(history)) {
-      final it = byKey(k) ?? rememberedContinueItem(k);
+      final it = rememberedContinueItem(k) ?? byKey(k);
       if (it != null) {
+        _progressMs.remove('${pid}_${it.versionId}');
         _progressMs.remove('${pid}_${it.contentId}');
         for (final kk in [_stableKey(it), _legacyKey(it)]) {
           prefs.remove('progms2_${pid}_$kk');
@@ -4966,12 +4981,15 @@ class AppState {
   }
 
   static void pushHistory(Item it) {
-    // histórico guarda a identidade estável; a chave antiga (link)
-    // continua aceita na leitura p/ não perder o que já existia
+    // histórico guarda a versão exata assistida (dublado não
+    // vira legendado no Continuar). Entrada antiga misturada
+    // (contentId sem versão) é substituída pela exata ao
+    // assistir de novo; a outra versão mantém a entrada dela.
     final h = history
       ..remove(it.key)
+      ..remove(it.versionId)
       ..remove(it.contentId);
-    h.insert(0, it.contentId);
+    h.insert(0, it.versionId);
     if (h.length > 60) h.removeRange(60, h.length);
     prefs.setStringList('hist_$pid', h);
   }
@@ -4991,15 +5009,23 @@ class AppState {
     return h.toRadixString(36);
   }
 
-  static String _stableKey(Item it) => _hashOf(it.contentId);
+  static String _stableKey(Item it) => _hashOf(it.versionId);
   static String _legacyKey(Item it) => _hashOf(it.key);
+  static String _legacyStableKey(Item it) => _hashOf(it.contentId);
 
   static (int, int) _progMsOf(Item it) => _progressMs.putIfAbsent(
-        '${pid}_${it.contentId}',
+        '${pid}_${it.versionId}',
         () {
-          // novo: identidade estável. Migração: se não houver, lê o
-          // progresso antigo amarrado ao link e adota o valor.
-          for (final k in [_stableKey(it), _legacyKey(it)]) {
+          // novo: versão exata. Migração: progresso antigo
+          // misturado (contentId sem versão) ou amarrado ao
+          // link é lido como estava; ao salvar de novo, grava
+          // só nesta versão e o legado sai (sem apagar o ponto
+          // antes da hora).
+          for (final k in [
+            _stableKey(it),
+            _legacyStableKey(it),
+            _legacyKey(it),
+          ]) {
             final ms = prefs.getInt('progms2_${pid}_$k');
             if (ms != null) {
               return (ms, prefs.getInt('durms2_${pid}_$k') ?? 0);
@@ -5009,6 +5035,39 @@ class AppState {
         },
       );
 
+  /// Item do catálogo na MESMA versão (áudio) e, se der, na
+  /// mesma lista — p/ o Continuar abrir dublado quando ele
+  /// assistiu dublado, com os servidores daquela versão.
+  static Item? exactCatalogVersion(Item it) {
+    final cat = catalog;
+    if (cat == null) return null;
+    final candidates = <Item>[];
+    if (it.kind == Kind.series && it.episode > 0) {
+      candidates.addAll(cat.episodesBySeries[
+              seriesKey(it.series.isNotEmpty ? it.series : it.name)] ??
+          const <Item>[]);
+    } else {
+      for (final key in {
+        seriesKey(it.series.isNotEmpty ? it.series : it.name),
+        seriesKey(it.titleYear.$1),
+      }) {
+        candidates.addAll(cat.byTitle[key] ?? const <Item>[]);
+      }
+    }
+    Item? best;
+    for (final e in candidates) {
+      if (e.kind != it.kind || e.contentId != it.contentId) continue;
+      if (e.audioLabel != it.audioLabel) continue;
+      if (e.key == it.key) return e;
+      if (best == null ||
+          (e.sourceId == it.sourceId && best.sourceId != it.sourceId) ||
+          (e.variants.isNotEmpty && best.variants.isEmpty)) {
+        best = e;
+      }
+    }
+    return best;
+  }
+
   /// Item mínimo salvo do Continuar assistindo: mesmo fora do cache
   /// inicial de 4.000 itens, o card continua visível e retomável.
   static void rememberContinueItem(Item it) {
@@ -5017,15 +5076,27 @@ class AppState {
       'contitem_${pid}_${_stableKey(it)}',
       jsonEncode(it.toJson()),
     );
+    _rememberedCache['${pid}_${it.versionId}'] = it;
   }
 
   static final _rememberedCache = <String, Item?>{};
-  static Item? rememberedContinueItem(String contentId) {
-    final cacheKey = '${pid}_$contentId';
+  static Item? rememberedContinueItem(String entry) {
+    final cacheKey = '${pid}_$entry';
     if (_rememberedCache.containsKey(cacheKey)) {
       return _rememberedCache[cacheKey];
     }
-    final raw = prefs.getString('contitem_${pid}_${_hashOf(contentId)}');
+    // entrada nova = versionId; antiga = contentId misturado.
+    // O item lembrado guarda nome/lista da versão assistida.
+    var raw = prefs.getString('contitem_${pid}_${_hashOf(entry)}');
+    if (raw == null) {
+      for (final audio in const ['Dublado', 'Legendado', 'Dual Áudio']) {
+        if (entry.endsWith('|$audio')) {
+          raw = prefs.getString(
+              'contitem_${pid}_${_hashOf(entry.substring(0, entry.length - audio.length - 1))}');
+          break;
+        }
+      }
+    }
     if (raw == null) return null;
     try {
       final j = jsonDecode(raw);
@@ -5054,10 +5125,12 @@ class AppState {
   /// aparecer. saveProgressMs(0) sozinho não apagava o ponto antigo.
   static void resetProgress(Item it, int durationMs) {
     final dur = durationMs > 0 ? durationMs : durationMsOf(it);
-    _progressMs['${pid}_${it.contentId}'] = (0, dur);
-    for (final k in [_stableKey(it), _legacyKey(it)]) {
+    _progressMs['${pid}_${it.versionId}'] = (0, dur);
+    for (final k in [_stableKey(it), _legacyStableKey(it), _legacyKey(it)]) {
       prefs.remove('progms2_${pid}_$k');
-      if (dur > 0) prefs.setInt('durms2_${pid}_$k', dur);
+      if (dur > 0 && k == _stableKey(it)) {
+        prefs.setInt('durms2_${pid}_$k', dur);
+      }
     }
     if (it.kind == Kind.series && isWatched(it)) setWatched(it, false);
     rememberContinueItem(it);
@@ -5067,11 +5140,18 @@ class AppState {
       {bool forceWrite = false}) {
     if (durationMs > 0 && positionMs > durationMs - 30000) {
       if (it.kind == Kind.series && it.episode > 0) setWatched(it, true);
-      _progressMs['${pid}_${it.contentId}'] = (0, durationMs);
+      _progressMs['${pid}_${it.versionId}'] = (0, durationMs);
       prefs.remove('progms2_${pid}_${_stableKey(it)}');
+      prefs.remove('progms2_${pid}_${_legacyStableKey(it)}');
       prefs.remove('progms2_${pid}_${_legacyKey(it)}');
     } else if (positionMs > 3000) {
-      _progressMs['${pid}_${it.contentId}'] = (positionMs, durationMs);
+      _progressMs['${pid}_${it.versionId}'] = (positionMs, durationMs);
+      // ponto antigo misturado sai do disco/memória das outras
+      // versões: daqui pra frente cada versão tem o seu
+      _progressMs.remove('${pid}_${it.contentId}');
+      _progressMs.removeWhere((k, _) =>
+          k.startsWith('${pid}_${it.contentId}|') &&
+          k != '${pid}_${it.versionId}');
       final now = DateTime.now();
       // Memória a cada 2 s; disco no máx. a cada 15 s (pausa/fechar
       // forçam). Antes: 5 writes/2 s reescrevendo prefs de MBs.
@@ -5081,10 +5161,11 @@ class AppState {
       }
       _lastProgressWrite = now;
       prefs.setInt('progms2_${pid}_${_stableKey(it)}', positionMs);
+      prefs.remove('progms2_${pid}_${_legacyStableKey(it)}');
       if (durationMs > 0) {
         prefs.setInt('durms2_${pid}_${_stableKey(it)}', durationMs);
       }
-      final contKey = '${pid}_${it.contentId}';
+      final contKey = '${pid}_${it.versionId}';
       if (_lastContinueSaved != contKey) {
         _lastContinueSaved = contKey;
         rememberContinueItem(it);
@@ -7149,25 +7230,51 @@ class Poster extends StatelessWidget {
       EnrichmentQueue.enqueue([item], priority: true);
     }
     final metaBadge = MetadataCache.forItem(item)?.badge ?? '';
-    // Home (referência): nota e ano embaixo do nome, só com dado
-    // real da lista/metadados — sem dado, a linha some.
+    // Home (referência 2026-12-30): barra de notas colada embaixo
+    // do pôster, nome embaixo dela. Só dado REAL disponível
+    // (IMDb/TMDB/Metacritic/Rotten Tomatoes dos metadados quando
+    // existem de verdade; senão a nota real lista/TMDB). Nada
+    // inventado: segmento sem dado some, barra sem nota fica
+    // vazia só p/ alinhar os nomes da fileira.
     final _meta = showNameBelow ? MetadataCache.forItem(item) : null;
     final _year =
         (_meta?.year.isNotEmpty ?? false) ? _meta!.year : item.titleYear.$2;
     final _rating = displayRatingOf(item);
+    double? _score(String raw, double max) {
+      final v = double.tryParse(
+          raw.split('/').first.replaceAll('%', '').trim().replaceAll(',', '.'));
+      if (v == null || v <= 0 || v > max) return null;
+      return v;
+    }
+
+    final _imdb = _score(_meta?.imdb ?? '', 10);
+    final _tmdb = _score(_meta?.tmdbRating ?? '', 10);
+    final _metacritic = _score(_meta?.metacritic ?? '', 100);
+    final _rotten = _score(_meta?.rottenTomatoes ?? '', 100);
+    final _ratingSegments = <(String, String)>[
+      if (_imdb != null) ('IMDb', '${_imdb.toStringAsFixed(1)}/10'),
+      if (_tmdb != null) ('TMDB', _tmdb.toStringAsFixed(1)),
+      if (_metacritic != null) ('Meta', '${_metacritic.round()}%'),
+      if (_rotten != null) ('RT', '${_rotten.round()}%'),
+      if (_imdb == null &&
+          _tmdb == null &&
+          _metacritic == null &&
+          _rotten == null &&
+          _rating != null &&
+          _rating > 0)
+        ('★', _rating.toStringAsFixed(1)),
+    ];
     // metadados em 1 linha truncada; áudio desconhecido não entra
     // (nada de "Áudio não informado" repetido em todo card)
     final audio = audioLabelOf(item);
-    final versions = item.variants.length > 1 ? item.versionsLabel : '';
+    // Card do Continuar (e os demais) mostra a versão dele:
+    // Dublado/Legendado/Dual quando a lista informa.
     final metaLine = [
       if (item.kind == Kind.series && item.episode > 0)
         'T${item.season} • E${item.episode}'
       else if (item.group.isNotEmpty)
         item.group,
-      if (versions.isNotEmpty)
-        versions
-      else if (audio != 'Áudio não informado')
-        audio,
+      if (audio != 'Áudio não informado') audio,
     ].join('  •  ');
     Widget fallback() {
       // Sem capa/logo: identidade limpa do título/canal (iniciais +
@@ -7433,49 +7540,80 @@ class Poster extends StatelessWidget {
                     ),
                   ),
                   if (showNameBelow) ...[
+                    // Barra de notas reais (referência): faixa
+                    // escura colada no pôster, segmentos só com
+                    // dado real; ano à direita quando existe.
+                    Container(
+                      height: 22,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? const Color(0xE60A1030)
+                            : const Color(0xE6DCE7EC),
+                        borderRadius: const BorderRadius.vertical(
+                            bottom: Radius.circular(8)),
+                      ),
+                      child: Row(
+                        children: [
+                          for (final seg
+                              in _ratingSegments.take(w < 132 ? 2 : 3)) ...[
+                            Text(
+                              seg.$1,
+                              style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.w800,
+                                color: seg.$1 == 'IMDb'
+                                    ? const Color(0xFFF5C518)
+                                    : muted,
+                              ),
+                            ),
+                            const SizedBox(width: 3),
+                            Text(
+                              seg.$2,
+                              style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: fg),
+                            ),
+                            const SizedBox(width: 7),
+                          ],
+                          const Spacer(),
+                          if (_year.isNotEmpty &&
+                              (w >= 132 || _ratingSegments.length < 2))
+                            Text(
+                              _year,
+                              style: TextStyle(fontSize: 11, color: muted),
+                            ),
+                        ],
+                      ),
+                    ),
                     const SizedBox(height: 6),
                     SizedBox(
-                      height: 34,
+                      height: 30,
                       child: Text(
                         displayName,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 13,
                           height: 1.15,
                           fontWeight: FontWeight.w500,
-                          color: Colors.white,
+                          color: fg,
                         ),
                       ),
                     ),
-                    SizedBox(
-                      height: 18,
-                      child: (_rating != null && _rating > 0) ||
-                              _year.isNotEmpty
-                          ? Row(
-                              children: [
-                                if (_rating != null && _rating > 0) ...[
-                                  const Icon(Icons.star,
-                                      size: 13, color: Color(0xFFFF4D6D)),
-                                  const SizedBox(width: 3),
-                                  Text(
-                                    _rating.toStringAsFixed(1),
-                                    style:
-                                        TextStyle(fontSize: 12, color: muted),
-                                  ),
-                                  if (_year.isNotEmpty)
-                                    Text('  •  ',
-                                        style: TextStyle(
-                                            fontSize: 12, color: muted)),
-                                ],
-                                if (_year.isNotEmpty)
-                                  Text(_year,
-                                      style: TextStyle(
-                                          fontSize: 12, color: muted)),
-                              ],
-                            )
-                          : null,
-                    ),
+                    // Continuar vertical: episódio + versão exata
+                    // (Dublado/Legendado) embaixo do nome.
+                    if (prog > 0 && metaLine.isNotEmpty)
+                      SizedBox(
+                        height: 16,
+                        child: Text(
+                          metaLine,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11, color: muted),
+                        ),
+                      ),
                   ],
                 ],
               ),
@@ -7530,34 +7668,30 @@ Future<void> pushPlayer(
   List<Item> liveList = const [],
 }) async {
   if (!PlayerRouteGuard.tryAcquire()) return;
-  // Item aberto por caminho que perdeu as variantes (Continuar
-  // salvo, busca, detalhe antigo): recupera o card agrupado do
-  // catálogo p/ Versão/Servidor existirem no player.
+  // Item aberto por caminho que perdeu as cópias de servidor
+  // (Continuar salvo, busca, detalhe antigo): recupera o card
+  // da MESMA versão (dublado não vira legendado) p/ o Servidor
+  // existir no player. Variantes de outro áudio nunca entram.
   if (item.variants.isEmpty) {
-    final cat = AppState.catalog;
-    Item? grouped = cat?.byContentId[item.contentId];
-    if (grouped == null || grouped.variants.isEmpty) {
-      for (final pool in [
-        cat?.movies ?? const <Item>[],
-        cat?.series ?? const <Item>[],
-        cat?.live ?? const <Item>[],
-        for (final eps in (cat?.episodesBySeries.values ??
-            const Iterable<List<Item>>.empty()))
-          eps,
-      ]) {
-        for (final e in pool) {
-          if (e.contentId == item.contentId && e.variants.isNotEmpty) {
-            grouped = e;
-            break;
-          }
-        }
-        if (grouped != null && grouped.variants.isNotEmpty) break;
+    final grouped = AppState.exactCatalogVersion(item);
+    if (grouped != null && grouped.variants.isNotEmpty) {
+      final copies = [
+        for (final v in grouped.allVersions)
+          if (v.audioLabel == item.audioLabel) v,
+      ];
+      if (copies.length > 1) {
+        final mine = copies.where((v) => v.key == item.key).firstOrNull;
+        item = (mine ?? item).withVariants(copies);
       }
     }
-    if (grouped != null && grouped.variants.isNotEmpty) {
-      final versions = grouped.allVersions;
-      final mine = versions.where((v) => v.key == item.key).firstOrNull;
-      item = (mine ?? item).withVariants(versions);
+  } else {
+    // card antigo agrupado por versão: filtra p/ mesmo áudio
+    final copies = [
+      for (final v in item.allVersions)
+        if (v.audioLabel == item.audioLabel) v,
+    ];
+    if (copies.length != item.allVersions.length) {
+      item = item.withVariants(copies.length > 1 ? copies : const []);
     }
   }
   // Não desfocar p/ o escopo da tela de baixo: o player assume o
@@ -7602,7 +7736,7 @@ class _PlayerAction {
   final String label;
   final VoidCallback run;
   final int group; // 1 centro, 2 direita
-  final bool showLabel; // Versão/Servidor: rótulo visível, não só ícone
+  final bool showLabel; // Servidor: rótulo visível, não só ícone
 }
 
 class _PlayerPageState extends State<PlayerPage> {
@@ -7725,7 +7859,7 @@ class _PlayerPageState extends State<PlayerPage> {
   // legenda desligada ao abrir cada título: só liga se ele escolher
   // no menu Legenda, e a escolha vale só p/ aquela reprodução
   bool _subUserPicked = false;
-  // troca de versão (dublado/legendado) do mesmo título: mantém a
+  // troca de servidor (mesma versão, outra lista): mantém a
   // escolha de legenda feita nesta reprodução
   bool _preserveSubChoice = false;
   int _subSizeIdx = (prefs.getInt('sub_size') ?? 1).clamp(0, 4);
@@ -8554,7 +8688,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _triedAltFormat = false;
       // título novo: legenda volta desligada (reabrir o mesmo título
       // por erro/qualidade mantém a escolha feita na reprodução;
-      // trocar a versão dublado/legendado também mantém)
+      // trocar de servidor também mantém)
       if (!_preserveSubChoice) _subUserPicked = false;
       _preserveSubChoice = false;
     }
@@ -8690,19 +8824,35 @@ class _PlayerPageState extends State<PlayerPage> {
 
   void _goEpisode(Item next, String verb) {
     if (_goingNext || !mounted) return;
-    // assistindo legendado, o próximo episódio abre legendado
-    // (se essa versão existir nele); idem dublado/dual
-    if (next.variants.length > 1) {
-      Item? sameAudio;
-      for (final v in next.variants) {
-        if (v.audioLabel != item.audioLabel || v.key == next.key) continue;
-        if (v.sourceId == item.sourceId) {
-          sameAudio = v;
+    // Próximo/anterior mantém a MESMA versão e, se der, a
+    // mesma lista: assistindo dublado, o próximo abre dublado
+    // (nunca cai no legendado). Se a fila trouxe outra versão,
+    // procura o mesmo episódio na versão atual.
+    if (next.audioLabel != item.audioLabel &&
+        item.audioLabel != 'Áudio não informado') {
+      Item? sameVersion;
+      for (final e in episodesAll) {
+        if (e.season != next.season ||
+            e.episode != next.episode ||
+            e.audioLabel != item.audioLabel) {
+          continue;
+        }
+        if (e.sourceId == item.sourceId) {
+          sameVersion = e;
           break;
         }
-        sameAudio ??= v;
+        sameVersion ??= e;
       }
-      if (sameAudio != null) next = sameAudio.withVariants(next.variants);
+      if (sameVersion != null) next = sameVersion;
+    }
+    // mesma lista primeiro entre os servidores deste episódio
+    if (next.variants.length > 1 && next.sourceId != item.sourceId) {
+      for (final v in next.variants) {
+        if (v.sourceId == item.sourceId && v.audioLabel == item.audioLabel) {
+          next = v.withVariants(next.variants);
+          break;
+        }
+      }
     }
     _goingNext = true;
     PlayerRouteGuard.keepOpenForReplacement();
@@ -8728,23 +8878,30 @@ class _PlayerPageState extends State<PlayerPage> {
     if (_episodesMergedTried && queue.isNotEmpty) return;
     _episodesLoading = true;
     try {
-      var eps = episodesAll;
+      bool sameVersion(Item e) =>
+          item.audioLabel == 'Áudio não informado' ||
+          e.audioLabel == item.audioLabel;
+      var eps = episodesAll.where(sameVersion).toList();
       if (eps.length <= 1) {
         final key = seriesKey(item.series.isNotEmpty ? item.series : item.name);
-        eps = AppState.catalog?.episodesBySeries[key] ?? const <Item>[];
+        eps = (AppState.catalog?.episodesBySeries[key] ?? const <Item>[])
+            .where(sameVersion)
+            .toList();
       }
       if (!_episodesMergedTried) {
         _episodesMergedTried = true;
-        // Reúne as temporadas cadastradas separadas no painel:
-        // sem isso o próximo episódio parava no fim da Temporada 1.
+        // Reúne as temporadas cadastradas separadas no painel
+        // (só desta versão): sem isso o próximo episódio
+        // parava no fim da Temporada 1.
         final merged = await loadSeriesEpisodesMerged(item);
-        if (merged.length > eps.length) eps = merged;
+        if (merged.length >= eps.length && merged.isNotEmpty) eps = merged;
       }
       if (eps.length > 1 && mounted && !_closing) {
         final seen = <String>{};
         final clean = eps
-            .where(
-                (e) => e.episode == 0 || seen.add('${e.season}x${e.episode}'))
+            .where((e) =>
+                e.episode == 0 ||
+                seen.add('${e.season}x${e.episode}|${e.audioLabel}'))
             .toList();
         setState(() {
           episodesAll = _sortedEps(clean);
@@ -9106,22 +9263,23 @@ class _PlayerPageState extends State<PlayerPage> {
     return 'Faixa $id';
   }
 
-  /// Troca a versão (dublado/legendado/dual) ou o servidor
-  /// (mesmo conteúdo de outra lista) mantendo o ponto onde
-  /// estava e a legenda escolhida, sem sair do player.
-  Future<void> _switchVersion(Item version, {String? sayLabel}) async {
-    if (version.key == item.key) return;
+  /// Troca de servidor: mesmo conteúdo, mesma versão, outra
+  /// lista — mantendo o ponto onde estava e a legenda
+  /// escolhida, sem sair do player. (Troca de versão
+  /// dublado/legendado foi removida a pedido do Fábio.)
+  Future<void> _switchServerCopy(Item copy, {required String sayLabel}) async {
+    if (copy.key == item.key) return;
     _errorToken++; // cancela reconexão pendente da fonte que falhou
     _saveProgress(forceWrite: true);
     final posMs = player.state.position.inMilliseconds;
     final wasPlaying = player.state.playing;
     setState(() {
-      item = version.withVariants(item.allVersions);
+      item = copy.withVariants(item.allVersions);
       retries = 0;
       error = false;
     });
     _preserveSubChoice = true;
-    _say(sayLabel ?? 'Versão: ${versionLabelOf(version, item.allVersions)}');
+    _say(sayLabel);
     await _open(
       item,
       resume: true,
@@ -9132,73 +9290,54 @@ class _PlayerPageState extends State<PlayerPage> {
     }
   }
 
-  /// Cópia deste conteúdo em outra lista (mesmo áudio primeiro),
+  /// Cópia deste conteúdo em outra lista, MESMA versão,
   /// p/ trocar de servidor quando o vídeo falha/trava.
+  /// Outra versão (dublado x legendado) nunca é servidor.
   Item? get _otherServerCopy {
-    Item? fallback;
     for (final v in item.allVersions) {
       if (v.key == item.key || v.sourceId == item.sourceId) continue;
       if (v.audioLabel == item.audioLabel) return v;
-      fallback ??= v;
     }
-    return fallback;
+    return null;
   }
 
   Future<void> _switchServer() async {
     final other = _otherServerCopy;
     if (other == null) return;
-    await _switchVersion(
+    await _switchServerCopy(
       other,
       sayLabel: 'Servidor: ${sourceNameOf(other)}',
     );
   }
 
-  // Áudio, Versão (quando há dublado/legendado), Legenda e
-  // Qualidade numa opção só: ←/→ alterna entre eles (sem botão
-  // grande competindo nos controles). Sem outra versão, o menu é
-  // exatamente o de antes.
+  // Áudio, Servidor (quando há outra lista), Legenda e
+  // Qualidade numa opção só: ←/→ alterna entre eles. Sem
+  // troca de versão dublado/legendado (removida a pedido).
   void _audioSubtitleMenu({int tab = 0}) {
     _menuTab = tab;
-    final hasVersions = item.hasVersionChoices;
     final hasServers = item.hasOtherServer;
     if (tab == 11 && hasServers) {
-      // Servidor: mesmo conteúdo em outra lista (troca rápida
-      // quando o vídeo falha/trava, mantendo o ponto)
-      final versions = item.allVersions;
-      final cur = versions.indexWhere((v) => v.key == item.key);
+      // Servidor: mesmo conteúdo, mesma versão, outra lista
+      // (troca rápida quando o vídeo falha/trava, no ponto)
+      final copies = [
+        for (final v in item.allVersions)
+          if (v.audioLabel == item.audioLabel) v,
+      ];
+      final cur = copies.indexWhere((v) => v.key == item.key);
       _openMenu(
         'Servidor  (→ Legenda)',
         [
-          for (final v in versions)
-            '${sourceNameOf(v)}'
-                '${hasVersions ? ' • ${versionLabelOf(v, versions)}' : ''}'
-                '${v.key == item.key ? '  ✓' : ''}',
+          for (final v in copies)
+            '${sourceNameOf(v)}${v.key == item.key ? '  ✓' : ''}',
         ],
-        (i) async => _switchVersion(
-          versions[i],
-          sayLabel: 'Servidor: ${sourceNameOf(versions[i])}',
+        (i) async => _switchServerCopy(
+          copies[i],
+          sayLabel: 'Servidor: ${sourceNameOf(copies[i])}',
         ),
         'Este conteúdo só existe nesta lista.',
         alt: () => _audioSubtitleMenu(tab: 1),
         initialSel: cur < 0 ? 0 : cur,
         hint: '↑ ↓ escolher servidor • OK confirmar • Voltar fechar',
-      );
-    } else if (tab == 10 && hasVersions) {
-      final versions = item.allVersions;
-      final cur = versions.indexWhere((v) => v.key == item.key);
-      _openMenu(
-        hasServers ? 'Versão  (→ Servidor)' : 'Versão  (→ Legenda)',
-        [
-          for (final v in versions)
-            '${versionLabelOf(v, versions)}'
-                '${hasServers ? ' • ${sourceNameOf(v)}' : ''}'
-                '${v.key == item.key ? '  ✓' : ''}',
-        ],
-        (i) async => _switchVersion(versions[i]),
-        'Sem outra versão deste título.',
-        alt: () => _audioSubtitleMenu(tab: hasServers ? 11 : 1),
-        initialSel: cur < 0 ? 0 : cur,
-        hint: '↑ ↓ escolher versão • OK confirmar • Voltar fechar',
       );
     } else if (tab == 0) {
       final tracks = player.state.tracks.audio
@@ -9208,11 +9347,7 @@ class _PlayerPageState extends State<PlayerPage> {
         (t) => t.id == player.state.track.audio.id,
       );
       _openMenu(
-        hasVersions
-            ? 'Áudio  (→ Versão)'
-            : hasServers
-                ? 'Áudio  (→ Servidor)'
-                : 'Áudio  (→ Legenda)',
+        hasServers ? 'Áudio  (→ Servidor)' : 'Áudio  (→ Legenda)',
         tracks.isEmpty
             ? ['Áudio padrão']
             : [for (final t in tracks) _trackLabel(t.title, t.language, t.id)],
@@ -9220,12 +9355,7 @@ class _PlayerPageState extends State<PlayerPage> {
           if (tracks.isNotEmpty) await player.setAudioTrack(tracks[i]);
         },
         'Sem opção de áudio neste vídeo.',
-        alt: () => _audioSubtitleMenu(
-            tab: hasVersions
-                ? 10
-                : hasServers
-                    ? 11
-                    : 1),
+        alt: () => _audioSubtitleMenu(tab: hasServers ? 11 : 1),
         initialSel: cur < 0 ? 0 : cur,
       );
     } else if (tab == 1) {
@@ -9403,32 +9533,11 @@ class _PlayerPageState extends State<PlayerPage> {
     }
   }
 
-  void _volumeMenu() {
-    _menuTab = -1;
-    const levels = [0.0, 25.0, 50.0, 75.0, 100.0];
-    var cur = levels.indexWhere((v) => v >= _volume);
-    if (cur < 0) cur = levels.length - 1;
-    _openMenu(
-      'Volume',
-      [
-        for (final v in levels)
-          v == 0 ? 'Mudo' : '${v.round()}%${v == _volume ? '  ✓' : ''}',
-      ],
-      (i) async {
-        _volume = levels[i];
-        prefs.setDouble('player_volume', _volume);
-        await player.setVolume(_volume);
-      },
-      'Sem opção de volume.',
-      alt: null,
-      initialSel: cur,
-      hint: '↑ ↓ escolher • OK confirmar • Voltar fechar',
-    );
-  }
-
   // Barra inferior limpa (pedido do Fábio: sem Episódios e sem
   // Você também pode gostar no player): centro voltar/pausa/
-  // avançar, direita volume/legendas/tela cheia. Seta ← de sair e
+  // avançar, direita servidor/legendas/tela cheia (sem
+  // Versão e sem volume no OSD, pedidos dele: volume é do
+  // controle da TV/Fire Stick). Seta ← de sair e
   // badge de qualidade continuam no topo. Próximo episódio
   // automático/manual continua funcionando.
   List<_PlayerAction> _actions() {
@@ -9463,20 +9572,6 @@ class _PlayerPageState extends State<PlayerPage> {
           _showControls();
         }),
       ],
-      _PlayerAction(
-        _volume == 0 ? Icons.volume_off : Icons.volume_up,
-        'Volume',
-        _volumeMenu,
-        group: 2,
-      ),
-      if (item.hasVersionChoices)
-        _PlayerAction(
-          Icons.swap_horiz,
-          'Versão',
-          () => _audioSubtitleMenu(tab: 10),
-          group: 2,
-          showLabel: true,
-        ),
       if (item.hasOtherServer)
         _PlayerAction(
           Icons.dns_outlined,
@@ -9878,8 +9973,8 @@ class _PlayerPageState extends State<PlayerPage> {
             decoration: BoxDecoration(
               // ícone limpo sobre o vídeo (referência); só o
               // foco ganha o círculo escuro com borda branca.
-              // Versão/Servidor são pílulas com rótulo em
-              // português: ícone sozinho ele não achava.
+              // Servidor é pílula com rótulo em português:
+              // ícone sozinho ele não achava.
               color: selected
                   ? darkButton
                   : (a.showLabel ? Colors.black54 : Colors.transparent),
@@ -11180,7 +11275,9 @@ class _DetailPageState extends State<DetailPage> {
         final seen = <String>{};
         episodes = episodes
             .where(
-              (e) => e.episode == 0 || seen.add('${e.season}x${e.episode}'),
+              (e) =>
+                  e.episode == 0 ||
+                  seen.add('${e.season}x${e.episode}|${e.audioLabel}'),
             )
             .toList();
       }
@@ -11235,25 +11332,6 @@ class _DetailPageState extends State<DetailPage> {
         _restoreFocus();
       }
     }
-  }
-
-  /// Versões disponíveis (dublado/legendado/dual) deste título:
-  /// do card agrupado e dos episódios já carregados.
-  String get _versionsLabel {
-    final labels = <String>[];
-    void add(String l) {
-      if (l != 'Áudio não informado' && !labels.contains(l)) labels.add(l);
-    }
-
-    for (final v in widget.item.allVersions) {
-      add(v.audioLabel);
-    }
-    for (final e in episodes) {
-      for (final v in e.allVersions) {
-        add(v.audioLabel);
-      }
-    }
-    return labels.length < 2 ? '' : labels.join(' • ');
   }
 
   /// Servidores (listas) com este mesmo título: só os nomes.
@@ -11501,9 +11579,7 @@ class _DetailPageState extends State<DetailPage> {
             ? '1 temporada'
             : '${seasonKeys.length} temporadas',
       if (_qualityLabel.isNotEmpty) _qualityLabel,
-      if (_versionsLabel.isNotEmpty)
-        'Versões: $_versionsLabel (troque no player)'
-      else if (audioLabelOf(continueEp ?? it) != 'Áudio não informado')
+      if (audioLabelOf(continueEp ?? it) != 'Áudio não informado')
         audioLabelOf(continueEp ?? it),
       if (_serversLabel.isNotEmpty)
         'Servidores: $_serversLabel (troque no player)',
@@ -12226,7 +12302,7 @@ List<Item> dedupeSeries(List<Item> list) {
             ? 'xt|${seriesKey(i.series.isNotEmpty ? i.series : i.name)}'
                 '|${i.audioLabel}|${_yearAnyRe.firstMatch(i.name)?.group(0) ?? ''}'
             : 'x${i.xtreamSeriesId}')
-        : seriesKey(i.series.isNotEmpty ? i.series : i.name);
+        : '${seriesKey(i.series.isNotEmpty ? i.series : i.name)}|${i.audioLabel}';
     final cur = byKey[k];
     if (cur == null) {
       byKey[k] = i;
@@ -14775,7 +14851,8 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   // Home referência 2026-12-29 (layout Flix.id em preto): barra
-  // superior, dois destaques ESTÁTICOS, chips de categorias e
+  // superior (sem menu lateral), destaque grande seguindo
+  // o foco, chips de categorias e
   // fileiras. Uma única matriz de setas, um dono só:
   // _zone 0 = barra superior; 1 = destaques; 2 = chips;
   // 3+ = fileira (_zone - 3). Seta NUNCA abre tela: só move o
@@ -14784,22 +14861,24 @@ class _HomePageState extends State<HomePage> {
   // (era 112 na v118), passo 144 com o respiro do foco.
   static const _posterW = 132.0;
   static const _posterStep = _posterW + 12.0;
-  // Continuar assistindo volta a ser HORIZONTAL (pedido dele):
-  // card 232x130,5 + respiro do foco; as outras fileiras seguem
-  // pôster vertical 132x198.
-  static const _continueStep = horizontalCardWidth + 12.0;
+  // Continuar assistindo VERTICAL e um pouco MENOR que as
+  // outras fileiras (correção dele 2026-12-30, como na
+  // referência): pôster 112x168 contra 132x198 das demais.
+  static const _continueW = 112.0;
+  static const _continueStep = _continueW + 12.0;
   static double _stepFor(String rowId) =>
       rowId == 'continuar' ? _continueStep : _posterStep;
   static double _widthFor(String rowId) =>
-      rowId == 'continuar' ? horizontalCardWidth : _posterW;
+      rowId == 'continuar' ? _continueW : _posterW;
   // Altura EXATA de cada fileira (título 44 + cards 288): a
   // rolagem vertical vira aritmética, sem medir fileira montada
   // nem estimar altura. Era a estimativa/medição de fileira
   // reciclada que dessincronizava foco e rolagem na subida longa
   // (descia até o fim, mas não voltava; no meio, tela vazia).
   static const _rowExtent = 332.0;
-  // Continuar horizontal é mais baixo: título 44 + cards 164.
-  static const _continueExtent = 208.0;
+  // Continuar vertical menor: título 44 + cards 258
+  // (pôster 168 + barra 22 + nome 30 + versão 16 + respiros).
+  static const _continueExtent = 302.0;
   double _extentAt(int i) =>
       _homeRows[i].id == 'continuar' ? _continueExtent : _rowExtent;
   int _zone = 1, _topIdx = 1, _heroIdx = 0, _chipIdx = 0, _colIdx = 0;
@@ -14880,6 +14959,18 @@ class _HomePageState extends State<HomePage> {
 
   Timer? _metaRefreshTimer;
   bool _focusEnsureScheduled = false;
+  // Destaque grande seguindo o título focado (referência
+  // 2026-12-30), SEM travar o Lite: troca só após pausa da
+  // seta (debounce), só o hero redesenha (ValueNotifier +
+  // RepaintBoundary), imagem decode controlado 780x439.
+  // Segurar a seta não decodifica backdrop a cada card —
+  // era o travamento da v118.
+  final _heroItem = ValueNotifier<Item?>(null);
+  Timer? _heroDebounce;
+  // Recuperação de foco pós-player/sessão longa: vigia e
+  // tentativas escalonadas (ver _scheduleFocusRecovery).
+  Timer? _focusWatchdog;
+  int _recoveryToken = 0;
   Timer? _delayedRefreshTimer;
   Timer? _delayedWorkTimer;
 
@@ -14891,7 +14982,8 @@ class _HomePageState extends State<HomePage> {
   // Altura exata do cabeçalho (destaques + chips), p/ a conta da
   // rolagem vertical não depender de medição.
   double get _headerExtent =>
-      (_featuredItems.isEmpty ? 162.0 : 216.0) + (_chips.isEmpty ? 0.0 : 54.0);
+      (_heroItem.value == null && _featuredItems.isEmpty ? 162.0 : 264.0) +
+      (_chips.isEmpty ? 0.0 : 54.0);
 
   // Rola a Home até a fileira ficar INTEIRA na tela, por conta
   // exata (cabeçalho + fileiras de altura fixa). Sem salto p/ o
@@ -14964,6 +15056,7 @@ class _HomePageState extends State<HomePage> {
           !(ModalRoute.of(context)?.isCurrent ?? false)) {
         return;
       }
+      if (_anyHomeFocus && !_hasOrigin) return;
       // Retorno de detalhes/player: volta à posição salva e ao
       // MESMO card (pela chave, mesmo se Continuar reordenou com
       // o progresso novo; Continuar atualizado não rouba o foco).
@@ -15001,13 +15094,15 @@ class _HomePageState extends State<HomePage> {
           return;
         }
       }
-      if (_hasOrigin && _originZone == 1 && _featuredItems.isNotEmpty) {
-        // Destaque de origem pela chave (catálogo pode ter trocado
-        // os destaques atrás); sem achar, fica o índice lembrado.
-        var hi = _featuredItems.indexWhere((e) => e.key == _originItemKey);
-        if (hi < 0) hi = _heroIdx;
+      if (_hasOrigin && _originZone == 1) {
+        // Volta ao destaque do MESMO título (botão lembrado);
+        // item fora do catálogo mantém o destaque atual.
+        final originItem =
+            _originItemKey.isEmpty ? null : AppState.byKey(_originItemKey);
+        if (originItem != null) _setHeroNow(originItem);
+        final button = _originCol.clamp(0, 1);
         _hasOrigin = false;
-        _focusHero(hi);
+        _focusHero(button);
         return;
       }
       if (_zone == 0) {
@@ -15173,6 +15268,15 @@ class _HomePageState extends State<HomePage> {
       if (!node.hasFocus && attempt < 60) {
         _requestFocus(
             node, token, attempt + 1, rowId, col, horizontal, rechecked);
+      } else if (!node.hasFocus && rowId == null) {
+        // Topo/destaque/chip não montou: nunca fica sem foco.
+        if (!_anyHomeFocus) {
+          if (_featuredItems.isNotEmpty || _heroItem.value != null) {
+            _focusHero(0);
+          } else {
+            _focusTop(1);
+          }
+        }
       } else if (!node.hasFocus && rowId != null) {
         // Reserva: foca o card montado mais próximo da mesma
         // fileira; sem nenhum, volta p/ chips/destaques/topo.
@@ -15238,12 +15342,12 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _focusHero([int i = 0]) {
-    if (_featuredItems.isEmpty) {
+    if (_featuredItems.isEmpty && _heroItem.value == null) {
       _focusTop(_topIdx);
       return;
     }
     _zone = 1;
-    _heroIdx = i.clamp(0, _featuredItems.length - 1);
+    _heroIdx = i.clamp(0, 1); // 0 Assistir, 1 Minha lista
     _scheduleHomeScroll(1, () {
       if (_scroll.hasClients && _scroll.offset > 0) _scroll.jumpTo(0);
     });
@@ -15297,9 +15401,7 @@ class _HomePageState extends State<HomePage> {
     // das zonas se perdia. Toque/clique atualiza a matriz pelos
     // onFocus de cada item; aqui só clampamos os índices.
     _topIdx = _topIdx.clamp(0, _topNodes.length - 1);
-    if (_featuredItems.isNotEmpty) {
-      _heroIdx = _heroIdx.clamp(0, _featuredItems.length - 1);
-    }
+    _heroIdx = _heroIdx.clamp(0, 1); // botões Assistir/Minha lista
     if (_chips.isNotEmpty) _chipIdx = _chipIdx.clamp(0, _chips.length - 1);
     if (_zone >= 3 && _homeRows.isNotEmpty) {
       _zone = 3 + (_zone - 3).clamp(0, _homeRows.length - 1);
@@ -15389,6 +15491,21 @@ class _HomePageState extends State<HomePage> {
         _lastRowTitle = _homeRows[_zone - 3].id;
       }
     }
+    // Destino pendente velho (sessão longa/reciclagem) não
+    // pode bloquear a adoção do próximo foco real.
+    if (_pendingNode != null &&
+        _pendingSince != null &&
+        DateTime.now().difference(_pendingSince!) >
+            const Duration(milliseconds: 1500)) {
+      _pendingNode = null;
+      _pendingSince = null;
+    }
+    if (_zone == 1 && _featuredItems.isEmpty && _heroItem.value == null) {
+      _zone = 0;
+    }
+    if (_zone == 2 && _chips.isEmpty) {
+      _zone = (_featuredItems.isNotEmpty || _heroItem.value != null) ? 1 : 0;
+    }
     final up = k == LogicalKeyboardKey.arrowUp;
     final down = k == LogicalKeyboardKey.arrowDown;
     final left = k == LogicalKeyboardKey.arrowLeft;
@@ -15423,11 +15540,8 @@ class _HomePageState extends State<HomePage> {
       return best;
     }
 
-    double heroCenterX(int i) {
-      final w = MediaQuery.of(context).size.width;
-      final heroW = (w - tvSafeX * 2 - 18) / 2;
-      return tvSafeX + heroW / 2 + i * (heroW + 18);
-    }
+    double heroCenterX(int i) =>
+        tvSafeX + 70 + i * 170; // botões Assistir/Minha lista
 
     if (_zone == 0) {
       // Barra superior: esquerda/direita anda entre os itens
@@ -15460,10 +15574,18 @@ class _HomePageState extends State<HomePage> {
       return KeyEventResult.handled;
     }
     if (_zone == 1) {
-      // Dois destaques: esquerda/direita troca de destaque;
-      // cima volta à aba mais próxima; baixo vai ao chip mais
-      // próximo embaixo do destaque (ou primeira fileira).
-      if (left) _focusHero(_heroIdx - 1);
+      // Destaque seguindo o foco: esquerda/direita anda entre
+      // Assistir e Minha lista; esquerda no Assistir volta à
+      // barra superior (categorias/filmes/séries no topo, como
+      // ele pediu — sem menu lateral); cima volta à aba mais
+      // próxima; baixo vai aos chips/primeira fileira.
+      if (left) {
+        if (_heroIdx > 0) {
+          _focusHero(_heroIdx - 1);
+        } else {
+          _focusTop(1);
+        }
+      }
       if (right) _focusHero(_heroIdx + 1);
       if (up) _focusTop(_heroIdx == 0 ? 1 : 3);
       if (down) {
@@ -15480,7 +15602,13 @@ class _HomePageState extends State<HomePage> {
       // mais próximo; baixo cai na grade/fileira de pôsteres, na
       // coluna mais próxima do chip (nextFocusDown dele).
       // OK no chip pula p/ a fileira dele.
-      if (left) _focusChip(_chipIdx - 1);
+      if (left) {
+        if (_chipIdx > 0) {
+          _focusChip(_chipIdx - 1);
+        } else {
+          _focusTop(1);
+        }
+      }
       if (right) _focusChip(_chipIdx + 1);
       if (up) {
         if (_featuredItems.isNotEmpty) {
@@ -15514,8 +15642,15 @@ class _HomePageState extends State<HomePage> {
       return KeyEventResult.handled;
     }
     final maxCol = _homeRows[rowIdx].cols - 1;
-    if (left && _colIdx > 0) _focusRow(rowIdx, _colIdx - 1);
-    // Esquerda no 1º card: fica (previsível, sem abrir nada).
+    if (left) {
+      if (_colIdx > 0) {
+        _focusRow(rowIdx, _colIdx - 1);
+      } else {
+        // Esquerda no 1º card sobe p/ a barra superior
+        // (categorias/configurações sempre alcançáveis).
+        _focusTop(1);
+      }
+    }
     if (right && _colIdx < maxCol) _focusRow(rowIdx, _colIdx + 1);
     if (up) {
       if (rowIdx == 0) {
@@ -15574,7 +15709,7 @@ class _HomePageState extends State<HomePage> {
     final rowData = _homeRows[rowIdx];
     final title = rowData.id;
     final list = rowData.items;
-    final horizontal = rowData.id == 'continuar';
+    const horizontal = false; // Continuar vertical menor
     if (list.isEmpty) return;
     final c = (col ?? _rowRemembered[title] ?? 0).clamp(0, rowData.cols - 1);
     _zone = 3 + rowIdx;
@@ -15596,6 +15731,10 @@ class _HomePageState extends State<HomePage> {
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_homeKeyHandler);
     FocusManager.instance.removeEarlyKeyEventHandler(_consumeHomeArrows);
+    topRouteIsPlayer.removeListener(_onPlayerRouteChanged);
+    _focusWatchdog?.cancel();
+    _heroDebounce?.cancel();
+    _heroItem.dispose();
     _exitHintTimer?.cancel();
     _metaRefreshTimer?.cancel();
     _delayedRefreshTimer?.cancel();
@@ -15682,6 +15821,22 @@ class _HomePageState extends State<HomePage> {
     // nenhuma seta chegava e a Home não subia nem descia.
     HardwareKeyboard.instance.addHandler(_homeKeyHandler);
     FocusManager.instance.addEarlyKeyEventHandler(_consumeHomeArrows);
+    // Volta do player: recoloca o foco (ExcludeFocus não
+    // devolve sozinho) e re-registra o tratador de setas.
+    topRouteIsPlayer.addListener(_onPlayerRouteChanged);
+    // Vigia leve: Home atual, sem player e sem foco nenhum =
+    // recoloca na matriz. Diálogo/outra rota não é a Home
+    // atual, então nunca rouba foco de Configurações/busca.
+    _focusWatchdog = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (!mounted ||
+          topRouteIsPlayer.value ||
+          !(ModalRoute.of(context)?.isCurrent ?? false) ||
+          _anyHomeFocus ||
+          loading) {
+        return;
+      }
+      _scheduleFocusRecovery();
+    });
     // atualização disponível: checa atrás, sem travar a abertura
     _boot();
   }
@@ -15866,11 +16021,105 @@ class _HomePageState extends State<HomePage> {
         zone: rowIdx < _homeRows.length ? _homeRows[rowIdx].title : rowId,
         column: i,
         element: i < list.length ? list[i].name : 'Ver tudo');
-    // Destaques são ESTÁTICOS: navegar nas fileiras não troca
-    // imagem grande nem redesenha banner a cada card (na v118
-    // isso decodificava backdrop 768x432 + sinopse a cada pausa
-    // da seta e travava o Fire TV Lite).
+    // Destaque segue o card focado com debounce: só troca
+    // quando a seta para (220 ms), só o hero redesenha.
+    if (i < list.length) _scheduleHeroFollow(list[i]);
   }
+
+  void _scheduleHeroFollow(Item it) {
+    if (_heroItem.value?.key == it.key) return;
+    _heroDebounce?.cancel();
+    _heroDebounce = Timer(const Duration(milliseconds: 220), () {
+      if (!mounted || topRouteIsPlayer.value) return;
+      if (_heroItem.value?.key != it.key) _heroItem.value = it;
+    });
+  }
+
+  void _setHeroNow(Item? it) {
+    _heroDebounce?.cancel();
+    if (it != null && _heroItem.value?.key != it.key) _heroItem.value = it;
+  }
+
+  // Foco morto após voltar do player/sessão longa (defeito
+  // dele): o ExcludeFocus debaixo do player desfoca a Home e
+  // NÃO devolve o foco ao sair; se a restauração pousava num
+  // nó reciclado ou durante a trava de transição (700 ms, em
+  // que o onFocus é suprimido), nenhuma seta respondia mais
+  // p/ categorias/Configurações. Correção: ao sair do player
+  // e por vigia enquanto a Home é a rota atual, tentativas
+  // escalonadas recolocam o foco no card de origem/matriz;
+  // tratador de setas é re-registrado (remove+add, sem
+  // duplicar) e a primeira seta já move (matriz é a verdade,
+  // toque nunca é consumido só p/ recolocar).
+  void _onPlayerRouteChanged() {
+    if (!topRouteIsPlayer.value) _scheduleFocusRecovery();
+  }
+
+  void _scheduleFocusRecovery() {
+    final token = ++_recoveryToken;
+    HardwareKeyboard.instance.removeHandler(_homeKeyHandler);
+    HardwareKeyboard.instance.addHandler(_homeKeyHandler);
+    FocusManager.instance.removeEarlyKeyEventHandler(_consumeHomeArrows);
+    FocusManager.instance.addEarlyKeyEventHandler(_consumeHomeArrows);
+    for (final delay in const [
+      Duration.zero,
+      Duration(milliseconds: 300),
+      Duration(milliseconds: 800),
+      Duration(milliseconds: 1600),
+    ]) {
+      Future<void>.delayed(delay, () {
+        if (!mounted ||
+            token != _recoveryToken ||
+            topRouteIsPlayer.value ||
+            !(ModalRoute.of(context)?.isCurrent ?? false)) {
+          return;
+        }
+        if (_anyHomeFocus && !_hasOrigin) {
+          _reportMatrixFocus();
+          return;
+        }
+        _restoreFocus();
+      });
+    }
+  }
+
+  // Re-reporta zona/item da matriz (debug bate com o foco
+  // real mesmo se o onFocus foi suprimido na transição).
+  void _reportMatrixFocus() {
+    final (zone, element) = switch (_zone) {
+      0 => ('topo', _topLabel(_topIdx)),
+      1 => ('destaques', _heroItem.value?.name ?? '-'),
+      2 => ('categorias', _chipIdx < _chips.length ? _chips[_chipIdx].$1 : '-'),
+      _ => (
+          _zone - 3 < _homeRows.length
+              ? _homeRows[_zone - 3].title
+              : _lastRowTitle,
+          _focusedItemKey.isEmpty ? '-' : _focusedItemKey
+        ),
+    };
+    TvNav.report(
+        screen: 'home',
+        zone: zone,
+        column: switch (_zone) {
+          0 => _topIdx,
+          1 => _heroIdx,
+          2 => _chipIdx,
+          _ => _colIdx,
+        },
+        element: element);
+  }
+
+  String _topLabel(int i) => switch (i) {
+        0 => 'Início',
+        1 => 'Filmes',
+        2 => 'Séries',
+        3 => 'Ao vivo',
+        4 => 'Buscar',
+        5 => 'Minha lista',
+        6 => 'Perfil',
+        7 => 'Configurações',
+        _ => '-',
+      };
 
   void _openSeeAll(_HomeRow r) {
     if (PlayerRouteGuard.isOpen || PlayerRouteGuard.transitioning) return;
@@ -15975,10 +16224,11 @@ class _HomePageState extends State<HomePage> {
   Widget row(_HomeRow r, int rowIdx) {
     final title = r.id;
     final list = r.items;
-    // Continuar assistindo: card HORIZONTAL como era antes
-    // (capa 16:9 lista+TMDB, título/progresso sobre a capa).
-    // As outras fileiras: pôster vertical com nome embaixo.
-    final horizontal = r.id == 'continuar';
+    // Continuar assistindo: pôster VERTICAL um pouco menor
+    // (112x168) que as outras fileiras (132x198), correção
+    // dele 2026-12-30. Progresso sobre a capa, nome e versão
+    // exata embaixo, um card por série e versão.
+    final horizontal = false;
     final live = r.kind == Kind.live;
     if (list.isEmpty) return const SizedBox.shrink();
     final shown = min(list.length, 18);
@@ -16032,9 +16282,9 @@ class _HomePageState extends State<HomePage> {
                 ),
                 SizedBox(
                   // Vertical: 272 do card + respiro. Continuar
-                  // horizontal: 130,5 da capa + respiro. Escala 1.06 e
-                  // borda inteiras nos dois (sem corte no zoom).
-                  height: horizontal ? 164 : 288,
+                  // menor: 258. Escala 1.06 e borda inteiras
+                  // nos dois (sem corte no zoom).
+                  height: r.id == 'continuar' ? 258 : 288,
                   child: ListView.builder(
                     controller: _rowScroll(title),
                     scrollDirection: Axis.horizontal,
@@ -16064,7 +16314,7 @@ class _HomePageState extends State<HomePage> {
                             item: list[i],
                             width: _widthFor(title),
                             horizontal: horizontal,
-                            showNameBelow: !horizontal,
+                            showNameBelow: true,
                             scaleOnFocus: true,
                             focusScale: 1.06,
                             tvFocusStyle: true,
@@ -16337,15 +16587,25 @@ class _HomePageState extends State<HomePage> {
         'topo');
   }
 
-  // ---------- dois destaques estáticos ----------
+  // ---------- destaque grande seguindo o foco ----------
+  // Referência 2026-12-30, adaptada: barra superior continua
+  // no topo (menu lateral da imagem excluído a pedido dele).
+  // Imagem à direita, título/duração/ano/nota/gênero/sinopse/
+  // elenco à esquerda, Assistir + Minha lista. Troca com
+  // debounce e só este bloco redesenha (Lite).
   void _openFeatured(Item it) {
     if (PlayerRouteGuard.isOpen || PlayerRouteGuard.transitioning) return;
     _saveOrigin(zone: 1, itemKey: it.key, col: _heroIdx);
-    if (it.kind == Kind.live) {
-      pushPlayer(context, item: it).then((_) {
+    if (it.kind == Kind.live || AppState.progressOf(it) > 0) {
+      final eps = it.kind == Kind.series
+          ? (AppState.catalog?.episodesBySeries[
+                  seriesKey(it.series.isNotEmpty ? it.series : it.name)] ??
+              const <Item>[])
+          : const <Item>[];
+      pushPlayer(context, item: it, episodes: eps).then((_) {
         if (mounted) {
           setState(() {});
-          _restoreFocus();
+          _scheduleFocusRecovery();
         }
       });
     } else {
@@ -16355,227 +16615,268 @@ class _HomePageState extends State<HomePage> {
       ).then((_) {
         if (mounted) {
           setState(() {});
-          _restoreFocus();
+          _scheduleFocusRecovery();
         }
       });
     }
   }
 
-  Widget _heroCard(int i, Item it) {
-    const pink = Color(0xFFFF4D6D);
-    final meta = MetadataCache.forItem(it);
-    final year =
-        (meta?.year.isNotEmpty ?? false) ? meta!.year : it.titleYear.$2;
-    final rating = displayRatingOf(it);
-    final fav = AppState.isFav(it);
-    return Expanded(
-      child: FocusBox(
-        focusNode: _heroNodes[i],
-        ensureVisibleOnFocus: false,
-        scaleOnFocus: true,
-        // Destaque é largo: 1.02 já destaca sem invadir o vizinho
-        // nem cortar nas pontas (1.06 estouraria a margem).
-        focusScale: 1.02,
-        tvFocusStyle: true,
-        onFocus: () {
-          if (!_adoptFocus(_heroNodes[i])) return;
-          _zone = 1;
-          _heroIdx = i;
-          TvNav.report(
-              screen: 'home', zone: 'destaques', column: i, element: it.name);
-        },
-        onTap: () => _openFeatured(it),
-        child: Container(
-          height: 196,
-          clipBehavior: Clip.hardEdge,
-          decoration: BoxDecoration(
-            color: panel,
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              Positioned(
-                top: 0,
-                bottom: 0,
-                right: 0,
-                width: 300,
-                child: ArtworkImage(
-                  key: ValueKey('destaque-${it.key}'),
-                  item: it,
-                  candidates: [
-                    ...AppState.backdropCandidates(it),
-                    for (final c in AppState.posterCandidates(it))
-                      if (!AppState.backdropCandidates(it).contains(c)) c,
-                  ],
-                  backdrop: true,
-                  fillFrame: true,
-                  fallback: const SizedBox.shrink(),
-                  // Decode perto do tamanho exibido, não gigante.
-                  // 780x439: backdrop TMDB w780 no tamanho da TV
-                  // (560 borrava no destaque largo).
-                  cacheWidth: 780,
-                  cacheHeight: 439,
-                ),
-              ),
-              Positioned(
-                top: 0,
-                bottom: 0,
-                left: 0,
-                width: 320,
-                child: ColoredBox(
-                  color: panel.withValues(alpha: 0.90),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      [
-                        it.kind == Kind.series
-                            ? 'Série'
-                            : it.kind == Kind.live
-                                ? 'Ao vivo'
-                                : 'Filme',
-                        if (it.group.isNotEmpty) it.group,
-                      ].join('  •  '),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 13, color: muted),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      displayTitleOf(it),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 24,
-                        height: 1.12,
-                        fontWeight: FontWeight.w800,
-                        color: fg,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        if (rating != null && rating > 0) ...[
-                          const Icon(Icons.star, size: 16, color: pink),
-                          const SizedBox(width: 4),
-                          Text(rating.toStringAsFixed(1),
-                              style: TextStyle(fontSize: 14, color: fg)),
-                          if (year.isNotEmpty)
-                            Text('  •  ', style: TextStyle(color: muted)),
-                        ],
-                        if (year.isNotEmpty)
-                          Text(year,
-                              style: TextStyle(fontSize: 14, color: muted)),
-                        if (fav) ...[
-                          const SizedBox(width: 10),
-                          Icon(Icons.bookmark, size: 16, color: fg),
-                          const SizedBox(width: 4),
-                          Text('Na minha lista',
-                              style: TextStyle(fontSize: 13, color: muted)),
-                        ],
-                      ],
-                    ),
-                    const Spacer(),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 20, vertical: 10),
-                      decoration: BoxDecoration(
-                        color: pink,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.play_arrow, color: Colors.white, size: 22),
-                          SizedBox(width: 6),
-                          Text('Assistir',
-                              style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w700)),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
+  Widget _heroButton(int i, String label, IconData icon, VoidCallback onTap,
+      {bool filled = false}) {
+    return FocusBox(
+      focusNode: _heroNodes[i],
+      ensureVisibleOnFocus: false,
+      scaleOnFocus: true,
+      focusScale: 1.06,
+      tvFocusStyle: true,
+      onFocus: () {
+        if (!_adoptFocus(_heroNodes[i])) return;
+        _zone = 1;
+        _heroIdx = i;
+        TvNav.report(
+            screen: 'home',
+            zone: 'destaques',
+            column: i,
+            element: _heroItem.value?.name ?? label);
+      },
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+        decoration: BoxDecoration(
+          color: filled ? pinkAccent : Colors.transparent,
+          borderRadius: BorderRadius.circular(999),
+          border: filled
+              ? null
+              : Border.all(color: fg.withValues(alpha: 0.55), width: 1.5),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: filled ? Colors.white : fg, size: 22),
+            const SizedBox(width: 6),
+            Text(label,
+                style: TextStyle(
+                    color: filled ? Colors.white : fg,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700)),
+          ],
         ),
       ),
     );
   }
 
   Widget _heroCards() {
-    if (_featuredItems.isEmpty) {
-      final message = loadError.isNotEmpty
-          ? loadError
-          : loading
-              ? (loadStage.isNotEmpty
-                  ? loadStage
-                  : 'O conteúdo está sendo carregado pela primeira vez, demora mais um pouco…')
-              : hasSources
-                  ? 'Use a barra acima para Filmes, Séries e Ao vivo.'
-                  : 'Adicione uma lista em Configurações para ver filmes e séries aqui.';
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(tvSafeX, 8, tvSafeX, 4),
-        child: Container(
-          height: 150,
-          alignment: Alignment.centerLeft,
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          decoration: BoxDecoration(
-            color: panel,
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Cinemax',
-                  style: TextStyle(
-                      fontSize: 26, fontWeight: FontWeight.w800, color: fg)),
-              const SizedBox(height: 8),
-              Text(message,
-                  style: TextStyle(fontSize: 13, height: 1.35, color: muted)),
-            ],
-          ),
-        ),
-      );
-    }
-    return _section(
-        RepaintBoundary(
-          child: Padding(
-            // Respiro p/ escala+borda do destaque ficarem inteiras.
-            padding: const EdgeInsets.fromLTRB(tvSafeX, 12, tvSafeX, 8),
-            child: Row(
-              children: [
-                _heroCard(0, _featuredItems[0]),
-                const SizedBox(width: 18),
-                if (_featuredItems.length > 1)
-                  _heroCard(1, _featuredItems[1])
-                else
-                  Expanded(
-                    child: Container(
-                      height: 196,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: panel,
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Text(AppState.countsLabel,
-                          style: TextStyle(fontSize: 15, color: muted)),
-                    ),
-                  ),
-              ],
+    return ValueListenableBuilder<Item?>(
+      valueListenable: _heroItem,
+      builder: (_, heroIt, __) {
+        final it =
+            heroIt ?? (_featuredItems.isNotEmpty ? _featuredItems.first : null);
+        if (it == null) {
+          final message = loadError.isNotEmpty
+              ? loadError
+              : loading
+                  ? (loadStage.isNotEmpty
+                      ? loadStage
+                      : 'O conteúdo está sendo carregado pela primeira vez, demora mais um pouco…')
+                  : hasSources
+                      ? 'Use a barra acima para Filmes, Séries e Ao vivo.'
+                      : 'Adicione uma lista em Configurações para ver filmes e séries aqui.';
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(tvSafeX, 8, tvSafeX, 4),
+            child: Container(
+              height: 150,
+              alignment: Alignment.centerLeft,
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              decoration: BoxDecoration(
+                color: panel,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Cinemax',
+                      style: TextStyle(
+                          fontSize: 26,
+                          fontWeight: FontWeight.w800,
+                          color: fg)),
+                  const SizedBox(height: 8),
+                  Text(message,
+                      style:
+                          TextStyle(fontSize: 13, height: 1.35, color: muted)),
+                ],
+              ),
             ),
-          ),
-        ),
-        'hero');
+          );
+        }
+        final meta = MetadataCache.forItem(it);
+        final year =
+            (meta?.year.isNotEmpty ?? false) ? meta!.year : it.titleYear.$2;
+        final rating = displayRatingOf(it);
+        final fav = AppState.isFav(it);
+        final durMs = AppState.durationMsOf(it);
+        final duration = durMs > 0
+            ? () {
+                final m = durMs ~/ 60000;
+                return m >= 60 ? '${m ~/ 60}h ${m % 60}min' : '${m}min';
+              }()
+            : '';
+        final genres = (meta?.genres.isNotEmpty ?? false)
+            ? meta!.genres
+            : (it.group.isNotEmpty ? it.group : '');
+        final plot = (meta?.plot.isNotEmpty ?? false) ? meta!.plot : it.plot;
+        final cast = (meta?.cast.isNotEmpty ?? false)
+            ? meta!.cast
+            : (meta?.director.isNotEmpty ?? false)
+                ? 'Direção: ${meta!.director}'
+                : '';
+        final kindLabel = it.kind == Kind.series
+            ? 'Série'
+            : it.kind == Kind.live
+                ? 'Ao vivo'
+                : 'Filme';
+        final metaLine = [
+          kindLabel,
+          if (it.kind == Kind.series && it.episode > 0)
+            'T${it.season} • E${it.episode}',
+          if (duration.isNotEmpty) duration,
+          if (year.isNotEmpty) year,
+          if (rating != null && rating > 0) '★ ${rating.toStringAsFixed(1)}',
+          if (genres.isNotEmpty) genres,
+          if (it.audioLabel != 'Áudio não informado') it.audioLabel,
+        ].join('  •  ');
+        return _section(
+            RepaintBoundary(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(tvSafeX, 10, tvSafeX, 6),
+                child: Container(
+                  height: 248,
+                  clipBehavior: Clip.hardEdge,
+                  decoration: BoxDecoration(
+                    color: panel,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Positioned(
+                        top: 0,
+                        bottom: 0,
+                        right: 0,
+                        width: 520,
+                        child: ArtworkImage(
+                          key: ValueKey('destaque-${it.key}'),
+                          item: it,
+                          candidates: [
+                            ...AppState.backdropCandidates(it),
+                            for (final c in AppState.posterCandidates(it))
+                              if (!AppState.backdropCandidates(it).contains(c))
+                                c,
+                          ],
+                          backdrop: true,
+                          fillFrame: true,
+                          fallback: const SizedBox.shrink(),
+                          // Decode controlado: 780x439 cobre o
+                          // quadro na TV sem imagem gigante.
+                          cacheWidth: 780,
+                          cacheHeight: 439,
+                        ),
+                      ),
+                      // Véu sólido/gradiente p/ texto legível nos
+                      // dois temas, sem blur contínuo.
+                      Positioned.fill(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.centerLeft,
+                              end: Alignment.centerRight,
+                              colors: [
+                                panel,
+                                panel.withValues(alpha: 0.92),
+                                panel.withValues(alpha: 0.35),
+                                Colors.transparent,
+                              ],
+                              stops: const [0, 0.42, 0.68, 1],
+                            ),
+                          ),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(24, 18, 24, 16),
+                        child: SizedBox(
+                          width: 560,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                displayTitleOf(it),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 34,
+                                  height: 1.08,
+                                  fontWeight: FontWeight.w800,
+                                  color: fg,
+                                ),
+                              ),
+                              const SizedBox(height: 7),
+                              Text(
+                                metaLine,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 14, color: muted),
+                              ),
+                              if (plot.isNotEmpty) ...[
+                                const SizedBox(height: 8),
+                                Text(
+                                  plot,
+                                  maxLines: 3,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                      fontSize: 14,
+                                      height: 1.3,
+                                      color: fg.withValues(alpha: 0.88)),
+                                ),
+                              ],
+                              if (cast.isNotEmpty) ...[
+                                const SizedBox(height: 7),
+                                Text(
+                                  cast,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 13, color: muted),
+                                ),
+                              ],
+                              const Spacer(),
+                              Row(
+                                children: [
+                                  _heroButton(0, 'Assistir', Icons.play_arrow,
+                                      () => _openFeatured(it),
+                                      filled: true),
+                                  const SizedBox(width: 12),
+                                  _heroButton(
+                                      1,
+                                      fav ? 'Na minha lista' : 'Minha lista',
+                                      fav
+                                          ? Icons.bookmark
+                                          : Icons.bookmark_outline, () {
+                                    AppState.toggleFav(it);
+                                    setState(() {});
+                                  }),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            'hero');
+      },
+    );
   }
 
   // ---------- chips de categorias ----------
@@ -16698,6 +16999,9 @@ class _HomePageState extends State<HomePage> {
       _homeRows = _rowsCache;
       _chips = _chipsCache;
       _featuredItems = _featuredCache;
+      if (_heroItem.value == null && _featuredItems.isNotEmpty) {
+        _setHeroNow(_featuredItems.first);
+      }
     } else {
       // Posição da matriz ANTES do update: se o Continuar entrar
       // ou sair, o número da zona muda de dono — sem remapear,
@@ -16712,17 +17016,23 @@ class _HomePageState extends State<HomePage> {
       final continueSeriesSeen = <String>{};
       final continueItems = <Item>[];
       for (final k in AppState.history) {
-        final it = AppState.byKey(k) ?? AppState.rememberedContinueItem(k);
+        // Item lembrado primeiro: é a versão exata assistida
+        // (dublado não abre legendado). Catálogo só completa
+        // com a mesma versão/lista e os servidores dela.
+        final remembered = AppState.rememberedContinueItem(k);
+        final it = remembered == null
+            ? AppState.byKey(k)
+            : (AppState.exactCatalogVersion(remembered) ?? remembered);
         if (it == null || it.kind == Kind.live) continue;
-        if (!continueSeen.add(it.contentId)) continue;
+        if (!continueSeen.add(it.versionId)) continue;
         if (AppState.isWatched(it)) continue;
         if (AppState.progressOf(it) <= 0) continue;
-        // Um card só por série: o episódio mais recente (histórico
-        // vem do mais novo p/ o mais antigo); os outros episódios
-        // da mesma série não ocupam cards lado a lado.
+        // Um card só por série E versão: o episódio mais
+        // recente daquela versão (histórico vem do mais novo
+        // p/ o mais antigo).
         if (it.kind == Kind.series &&
-            !continueSeriesSeen
-                .add(seriesKey(it.series.isNotEmpty ? it.series : it.name))) {
+            !continueSeriesSeen.add(
+                '${seriesKey(it.series.isNotEmpty ? it.series : it.name)}|${it.audioLabel}')) {
           continue;
         }
         continueItems.add(it);
@@ -16747,6 +17057,108 @@ class _HomePageState extends State<HomePage> {
       }
 
       addRow(_HomeRow('continuar', 'Continuar assistindo', continueItems));
+      // “Porque você assistiu <título>” (referência): usa a
+      // recomendação local já existente (histórico/favoritos/
+      // gostei, gênero/elenco/categoria), pool limitado e só
+      // na montagem cacheada das fileiras — navegar não
+      // recalcula nada. Sem histórico ou sem parecidos
+      // suficientes, a fileira não renderiza.
+      if (catalog != null && AppState.history.isNotEmpty) {
+        final poolByKey = <String, Item>{};
+        void poolAdd(Iterable<Item> items) {
+          for (final it in items) {
+            if (it.kind != Kind.live && poolByKey.length < 700) {
+              poolByKey.putIfAbsent(it.key, () => it);
+            }
+          }
+        }
+
+        Item? resolveEntry(String entry) {
+          final remembered = AppState.rememberedContinueItem(entry);
+          return remembered == null
+              ? AppState.byKey(entry)
+              : (AppState.exactCatalogVersion(remembered) ?? remembered);
+        }
+
+        final historyItems = <Item>[];
+        for (final entry in AppState.history.take(30)) {
+          final it = resolveEntry(entry);
+          if (it != null && it.kind != Kind.live) {
+            historyItems.add(it);
+            poolAdd([it]);
+          }
+        }
+        poolAdd(catalog.trending);
+        poolAdd(catalog.recent);
+        poolAdd(catalog.classics);
+        for (final r in catalog.genreRows) {
+          poolAdd(r.$2.take(24));
+        }
+        for (final r in catalog.categoryRows) {
+          poolAdd(r.$2.take(18));
+        }
+        poolAdd(catalog.movies.take(140));
+        poolAdd(catalog.series.take(140));
+        final pool = poolByKey.values.toList();
+        List<String> keysFor(Set<String> ids) => [
+              for (final it in pool)
+                if (ids.contains(it.contentId) || ids.contains(it.key)) it.key,
+            ];
+        final features = <String, (String, int, String, double, double)>{};
+        for (final it in pool) {
+          final m = MetadataCache.forItem(it);
+          if (m == null) continue;
+          features[it.key] = (
+            m.genres,
+            int.tryParse(m.year) ?? 0,
+            m.cast,
+            m.popularity,
+            m.score,
+          );
+        }
+        final rec = buildRecommendations((
+          pool: pool,
+          favKeys: keysFor(AppState.favs),
+          likedKeys: keysFor(AppState.liked),
+          dislikedKeys: keysFor(AppState.disliked),
+          historyKeys: [for (final it in historyItems) it.key],
+          watchedSeries: {
+            for (final it in historyItems)
+              if (it.kind == Kind.series)
+                seriesKey(it.series.isNotEmpty ? it.series : it.name),
+          }.toList(),
+          progress: {
+            for (final it in historyItems)
+              it.key: AppState.progressFraction(it),
+          },
+          features: features,
+          trendRank: {
+            for (var i = 0; i < catalog.trending.length; i++)
+              catalog.trending[i].key: i,
+          },
+        ));
+        final seed = historyItems.firstOrNull;
+        if (seed != null && rec.becauseTitle.isNotEmpty) {
+          final seenBecause = <String>{};
+          final becauseItems = [
+            for (final it in rec.because)
+              if (it.contentId != seed.contentId &&
+                  seenBecause.add(it.versionId))
+                it,
+          ];
+          if (becauseItems.length >= 4) {
+            final kindLabel = seed.kind == Kind.series ? 'Séries' : 'Filmes';
+            addRow(_HomeRow(
+              'porque-assistiu',
+              'Porque você assistiu ${rec.becauseTitle} — $kindLabel',
+              becauseItems.take(18).toList(),
+              kind: seed.kind,
+              fixedItems: becauseItems.take(60).toList(),
+              total: min(becauseItems.length, 60),
+            ));
+          }
+        }
+      }
       final bestMovies = [
         for (final it in catalog?.trending ?? const <Item>[])
           if (it.kind == Kind.movie) it,
@@ -16764,9 +17176,10 @@ class _HomePageState extends State<HomePage> {
       // em fileiras separadas, logo após o Continuar. Data real
       // do Xtream (added) quando a lista informa; sem data, a
       // ordem de chegada do catálogo (sem inventar data na
-      // tela). Contam nas cinco categorias da Home curta:
-      // Continuar + Recentes Filmes + Recentes Séries +
-      // Melhores + Clássicos + 1 categoria da lista = 6
+      // tela). Contam nas cinco categorias da Home curta.
+      // Ordem final: Continuar + Porque você assistiu (se
+      // houver) + Recentes Filmes + Recentes Séries +
+      // Melhores + Clássicos + 1 categoria da lista = 7
       // fileiras no máximo. Sem recentes, não renderiza e a
       // vaga volta p/ as categorias.
       List<Item> recentOf(List<Item> items) {
@@ -16778,7 +17191,7 @@ class _HomePageState extends State<HomePage> {
         final seen = <String>{};
         return [
           for (final it in source)
-            if (seen.add(it.contentId)) it,
+            if (seen.add(it.versionId)) it,
         ].take(60).toList();
       }
 
@@ -16861,6 +17274,7 @@ class _HomePageState extends State<HomePage> {
       for (var i = 0; i < rows.length && chips.length < 5; i++) {
         final r = rows[i];
         if (r.id == 'continuar' ||
+            r.id == 'porque-assistiu' ||
             r.id == 'filmes' ||
             r.id == 'series' ||
             r.id == 'ao-vivo') {
@@ -16876,7 +17290,7 @@ class _HomePageState extends State<HomePage> {
         chips.add((label, _chipIcon(label), i));
       }
       _chips = chips;
-      // Dois destaques estáticos, cacheados por versão do catálogo:
+      // Destaque inicial cacheado por versão do catálogo:
       // preferem arte larga, títulos distintos, tipos diferentes
       // quando der. Não trocam ao navegar (era o travamento).
       if (_featuredCacheVersion != AppState.catalogVersion) {
@@ -16931,6 +17345,9 @@ class _HomePageState extends State<HomePage> {
         _featuredCache = picked;
       }
       _featuredItems = _featuredCache;
+      if (_heroItem.value == null) {
+        _setHeroNow(continueItems.firstOrNull ?? _featuredItems.firstOrNull);
+      }
       // Remapeia a matriz p/ a MESMA fileira/item de antes do
       // update (Continuar inserido acima desloca a zona junto).
       if (_initialFocusDone && oldZone >= 3 && oldRowId.isNotEmpty) {
@@ -18106,11 +18523,11 @@ class _SettingsPageState extends State<SettingsPage> {
           _choiceRow(
             'theme',
             'Tema',
-            'Preto é o tema atual. Claro é o cinza-azulado da '
+            'Azul-marinho bem escuro é o tema atual. Claro é o cinza-azulado da '
                 'referência, com texto escuro. A troca vale na hora '
                 'e fica salva ao reabrir o aplicativo.',
             const [
-              ('preto', 'Preto'),
+              ('preto', 'Azul-marinho'),
               ('claro', 'Claro'),
             ],
             isDark ? 'preto' : 'claro',
