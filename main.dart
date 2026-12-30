@@ -6823,7 +6823,7 @@ class _ArtworkImageState extends State<ArtworkImage> {
             alignment: Alignment.centerRight,
             width: double.infinity,
             height: double.infinity,
-            filterQuality: FilterQuality.low,
+            filterQuality: FilterQuality.medium,
             errorBuilder: (_, __, ___) {
               WidgetsBinding.instance.addPostFrameCallback((_) => _next());
               return widget.fallback;
@@ -6838,7 +6838,8 @@ class _ArtworkImageState extends State<ArtworkImage> {
       fit: _contain ? BoxFit.contain : BoxFit.cover,
       width: double.infinity,
       height: double.infinity,
-      filterQuality: FilterQuality.low,
+      // medium (trilinear): low borrava a capa no tamanho da TV.
+      filterQuality: FilterQuality.medium,
       gaplessPlayback: true,
       // Enquanto carrega, fundo limpo (não placeholder com título
       // piscando quando a capa existe).
@@ -7023,7 +7024,12 @@ class _FocusBoxState extends State<FocusBox> {
         if (v && !PlayerRouteGuard.isOpen && !PlayerRouteGuard.transitioning) {
           navClick();
           widget.onFocus?.call();
-          if (!widget.ensureVisibleOnFocus) return;
+          // Home (tvFocusStyle): NUNCA ensureVisible no
+          // onFocusChange de card horizontal — quem rola é a
+          // matriz, só na mudança de zona vertical (com
+          // debounce). ensureVisible aqui brigava com o foco
+          // e vazava entre Continuar/Categorias/Destaques.
+          if (!widget.ensureVisibleOnFocus || widget.tvFocusStyle) return;
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (!mounted) return;
             // toque isolado: desliza 160ms. Segurando a seta:
@@ -7306,11 +7312,17 @@ class Poster extends StatelessWidget {
                             candidates: covers,
                             backdrop: horizontal,
                             fallback: fallback(),
-                            // decode perto do slot real (não original):
-                            // pôster ~176x264, horizontal ~288x162.
-                            cacheWidth: (w * 0.85).round(),
+                            // Decode 2x o slot lógico: na TV o card
+                            // é ampliado (DPR/scale de foco 1.06) e
+                            // 0.85x deixava a capa borrada. Pôster
+                            // Home 132x198 -> 264x396 (TMDB w342
+                            // cobre); Continuar 232x130 -> 464x261
+                            // (backdrop w780 cobre). Cache de
+                            // imagem limitado continua segurando
+                            // a memória do Lite.
+                            cacheWidth: (w * 2).round(),
                             cacheHeight:
-                                (horizontal ? w * 0.52 : w * 1.28).round(),
+                                (horizontal ? w * 1.125 : w * 3).round(),
                           ),
                           // referência: pôster vertical limpo, sem texto
                           // embaixo/sobre a capa. O card horizontal largo
@@ -14817,6 +14829,12 @@ class _HomePageState extends State<HomePage> {
   // ele não pousa, a matriz é a verdade — sincronizar de volta
   // p/ o card antigo fazia segurar a seta travar na mesma fileira.
   FocusNode? _pendingNode;
+  DateTime? _pendingSince;
+  // Rolagem vertical da Home: só na MUDANÇA de zona vertical,
+  // coalescida (debounce por frame/token). Rolar a cada seta/
+  // retry brigava com o foco e sobrepunha fileiras (fantasma).
+  int _lastScrolledZone = -1;
+  int _verticalScrollToken = 0;
   DateTime? _lastArrowAt;
   List<_HomeRow> _homeRows = const [];
   String _lastRowTitle = '';
@@ -14870,6 +14888,43 @@ class _HomePageState extends State<HomePage> {
   // Rola a Home até a fileira ficar INTEIRA na tela, por conta
   // exata (cabeçalho + fileiras de altura fixa). Sem salto p/ o
   // topo, sem depender de fileira montada/reciclada.
+  // onFocus só adota zona/relatório se for o destino da matriz
+  // (ou toque/inicial sem destino pendente). Remontagem de
+  // destaque/chip/fileira durante a rolagem vertical NÃO rouba
+  // zona nem relatório do card que a matriz mandou focar.
+  bool _adoptFocus(FocusNode node) {
+    final pending = _pendingNode;
+    if (pending == null || pending == node) {
+      if (pending == node) _pendingNode = null;
+      return true;
+    }
+    final since = _pendingSince;
+    if (since != null &&
+        DateTime.now().difference(since) > const Duration(milliseconds: 1500)) {
+      _pendingNode = null;
+      return true;
+    }
+    return false;
+  }
+
+  void _setPending(FocusNode node) {
+    _pendingNode = node;
+    _pendingSince = DateTime.now();
+  }
+
+  // Agenda a rolagem vertical p/ a zona: mesma zona = nada;
+  // chamadas rápidas coalescem no último destino (debounce).
+  void _scheduleHomeScroll(int zoneKey, void Function() jump,
+      {bool force = false}) {
+    if (!force && zoneKey == _lastScrolledZone) return;
+    _lastScrolledZone = zoneKey;
+    final token = ++_verticalScrollToken;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || token != _verticalScrollToken) return;
+      jump();
+    });
+  }
+
   void _scrollHomeToRow(int rowIdx) {
     if (!_scroll.hasClients) return;
     final pos = _scroll.position;
@@ -15034,7 +15089,12 @@ class _HomePageState extends State<HomePage> {
       // respondia mais (o tratador antigo dependia do foco).
       if (rowId != null && col != null) {
         final idx = _homeRows.indexWhere((r) => r.id == rowId);
-        if (idx >= 0) _scrollHomeToRow(idx);
+        // Retry não rola a cada frame: só se o destino ainda não
+        // montou, coalescido pelo scheduler de zona.
+        if (idx >= 0 && node.context == null) {
+          _scheduleHomeScroll(3 + idx, () => _scrollHomeToRow(idx),
+              force: true);
+        }
         _scrollRowToCol(rowId, col, horizontal);
       }
       final ctx = node.context;
@@ -15060,13 +15120,13 @@ class _HomePageState extends State<HomePage> {
         var placed = false;
         if (idx >= 0) {
           for (var c = 0; c < _homeRows[idx].cols && !placed; c++) {
-            final n = _cardNodes['$rowId#$c'];
+            final n = _cardNodes[_cardNodeKey(rowId, c)];
             if (n != null && n.context != null) {
               _zone = 3 + idx;
               _colIdx = c;
               _lastRowTitle = rowId;
               _rowRemembered[rowId] = c;
-              _pendingNode = n;
+              _setPending(n);
               n.requestFocus();
               placed = true;
             }
@@ -15104,26 +15164,15 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _focusTop(int i) {
-    const topLabels = [
-      'Início',
-      'Filmes',
-      'Séries',
-      'Ao vivo',
-      'Buscar',
-      'Minha lista',
-      'Perfil',
-      'Configurações',
-    ];
-    TvNav.report(
-        screen: 'home',
-        zone: 'topo',
-        column: i.clamp(0, topLabels.length - 1),
-        element: topLabels[i.clamp(0, topLabels.length - 1)]);
+    // Relatório de zona só no POUSO real (onFocusChange), não na
+    // intenção: reportar antes fazia o debug divergir do foco.
     _zone = 0;
     _topIdx = i.clamp(0, _topNodes.length - 1);
-    if (_scroll.hasClients && _scroll.offset > 0) _scroll.jumpTo(0);
+    _scheduleHomeScroll(0, () {
+      if (_scroll.hasClients && _scroll.offset > 0) _scroll.jumpTo(0);
+    });
     final token = ++_focusToken;
-    _pendingNode = _topNodes[_topIdx];
+    _setPending(_topNodes[_topIdx]);
     if (_topNodes[_topIdx].context != null) {
       _topNodes[_topIdx].requestFocus();
     }
@@ -15137,14 +15186,11 @@ class _HomePageState extends State<HomePage> {
     }
     _zone = 1;
     _heroIdx = i.clamp(0, _featuredItems.length - 1);
-    TvNav.report(
-        screen: 'home',
-        zone: 'destaques',
-        column: _heroIdx,
-        element: _featuredItems[_heroIdx].name);
-    if (_scroll.hasClients && _scroll.offset > 0) _scroll.jumpTo(0);
+    _scheduleHomeScroll(1, () {
+      if (_scroll.hasClients && _scroll.offset > 0) _scroll.jumpTo(0);
+    });
     final token = ++_focusToken;
-    _pendingNode = _heroNodes[_heroIdx];
+    _setPending(_heroNodes[_heroIdx]);
     if (_heroNodes[_heroIdx].context != null) {
       _heroNodes[_heroIdx].requestFocus();
     }
@@ -15162,12 +15208,9 @@ class _HomePageState extends State<HomePage> {
     _zone = 2;
     _chipIdx = i.clamp(0, _chips.length - 1);
     _focusedChipLabel = _chips[_chipIdx].$1;
-    TvNav.report(
-        screen: 'home',
-        zone: 'categorias',
-        column: _chipIdx,
-        element: _chips[_chipIdx].$1);
-    if (_scroll.hasClients && _scroll.offset > 0) _scroll.jumpTo(0);
+    _scheduleHomeScroll(2, () {
+      if (_scroll.hasClients && _scroll.offset > 0) _scroll.jumpTo(0);
+    });
     if (_chipScroll.hasClients) {
       var left = tvSafeX - 6;
       for (var c = 0; c < _chipIdx; c++) {
@@ -15184,7 +15227,7 @@ class _HomePageState extends State<HomePage> {
       }
     }
     final token = ++_focusToken;
-    _pendingNode = _chipNode(_chipIdx);
+    _setPending(_chipNode(_chipIdx));
     if (_chipNode(_chipIdx).context != null) {
       _chipNode(_chipIdx).requestFocus();
     }
@@ -15487,18 +15530,13 @@ class _HomePageState extends State<HomePage> {
     _lastRowTitle = title;
     _rowRemembered[title] = c;
     _focusedItemKey = c < list.length ? list[c].key : '';
-    TvNav.report(
-        screen: 'home',
-        zone: rowData.title,
-        column: c,
-        element: c < list.length ? list[c].name : 'Ver tudo');
-    // Vertical por conta exata (cabeçalho + altura fixa por
-    // fileira): funciona igual descendo e subindo, com a fileira
-    // montada ou reciclada, sem medir nem estimar.
-    _scrollHomeToRow(rowIdx);
+    // Vertical por conta exata, SÓ na mudança de zona vertical
+    // (debounce/coalescência): andar na horizontal da mesma
+    // fileira não rola a Home nem briga com o foco.
+    _scheduleHomeScroll(3 + rowIdx, () => _scrollHomeToRow(rowIdx));
     _scrollRowToCol(title, c, horizontal);
     final token = ++_focusToken;
-    _pendingNode = _cardNode(title, c);
+    _setPending(_cardNode(title, c));
     if (_cardNode(title, c).context != null) {
       _cardNode(title, c).requestFocus();
     }
@@ -15763,11 +15801,19 @@ class _HomePageState extends State<HomePage> {
   void _cardFocused(String rowId, List<Item> list, int i, int rowIdx,
       {bool horizontal = false}) {
     if (topRouteIsPlayer.value || rowIdx < 0) return;
+    // Remontagem durante rolagem não adota zona se a matriz está
+    // levando o foco p/ outro destino.
+    if (!_adoptFocus(_cardNode(rowId, i))) return;
     _zone = 3 + rowIdx;
     _colIdx = i;
     _lastRowTitle = rowId;
     _rowRemembered[rowId] = i;
     if (i < list.length) _focusedItemKey = list[i].key;
+    TvNav.report(
+        screen: 'home',
+        zone: rowIdx < _homeRows.length ? _homeRows[rowIdx].title : rowId,
+        column: i,
+        element: i < list.length ? list[i].name : 'Ver tudo');
     // Destaques são ESTÁTICOS: navegar nas fileiras não troca
     // imagem grande nem redesenha banner a cada card (na v118
     // isso decodificava backdrop 768x432 + sinopse a cada pausa
@@ -16072,10 +16118,25 @@ class _HomePageState extends State<HomePage> {
             borderRadius: BorderRadius.circular(999),
             onTap: () => _menuSelect(id),
             onFocusChange: (v) {
-              if (v) {
+              if (v && _adoptFocus(_topNodes[i])) {
                 navClick();
                 _zone = 0;
                 _topIdx = i;
+                TvNav.report(
+                    screen: 'home',
+                    zone: 'topo',
+                    column: i,
+                    element: switch (id) {
+                      'inicio' => 'Início',
+                      'movie' => 'Filmes',
+                      'series' => 'Séries',
+                      'live' => 'Ao vivo',
+                      'search' => 'Buscar',
+                      'favs' => 'Minha lista',
+                      'profile' => 'Perfil',
+                      'settings' => 'Configurações',
+                      _ => id,
+                    });
               }
             },
             child: AnimatedScale(
@@ -16241,8 +16302,11 @@ class _HomePageState extends State<HomePage> {
         focusScale: 1.02,
         tvFocusStyle: true,
         onFocus: () {
+          if (!_adoptFocus(_heroNodes[i])) return;
           _zone = 1;
           _heroIdx = i;
+          TvNav.report(
+              screen: 'home', zone: 'destaques', column: i, element: it.name);
         },
         onTap: () => _openFeatured(it),
         child: Container(
@@ -16272,8 +16336,10 @@ class _HomePageState extends State<HomePage> {
                   fillFrame: true,
                   fallback: const SizedBox.shrink(),
                   // Decode perto do tamanho exibido, não gigante.
-                  cacheWidth: 560,
-                  cacheHeight: 315,
+                  // 780x439: backdrop TMDB w780 no tamanho da TV
+                  // (560 borrava no destaque largo).
+                  cacheWidth: 780,
+                  cacheHeight: 439,
                 ),
               ),
               Positioned(
@@ -16461,9 +16527,15 @@ class _HomePageState extends State<HomePage> {
                 focusScale: 1.06,
                 tvFocusStyle: true,
                 onFocus: () {
+                  if (!_adoptFocus(_chipNode(i))) return;
                   _zone = 2;
                   _chipIdx = i;
                   _focusedChipLabel = chip.$1;
+                  TvNav.report(
+                      screen: 'home',
+                      zone: 'categorias',
+                      column: i,
+                      element: chip.$1);
                 },
                 onTap: () {
                   if (chip.$3 < 0 || chip.$3 >= _homeRows.length) return;
@@ -16607,6 +16679,44 @@ class _HomePageState extends State<HomePage> {
         if (rows.length > before) categoryCount++;
       }
 
+      // Adicionados recentemente (pedido dele): filmes e séries
+      // em fileiras separadas, logo após o Continuar. Data real
+      // do Xtream (added) quando a lista informa; sem data, a
+      // ordem de chegada do catálogo (sem inventar data na
+      // tela). Contam nas cinco categorias da Home curta:
+      // Continuar + Recentes Filmes + Recentes Séries +
+      // Melhores + Clássicos + 1 categoria da lista = 6
+      // fileiras no máximo. Sem recentes, não renderiza e a
+      // vaga volta p/ as categorias.
+      List<Item> recentOf(List<Item> items) {
+        final withAdded = [
+          for (final it in items)
+            if (it.added > 0) it,
+        ]..sort((a, b) => b.added.compareTo(a.added));
+        final source = withAdded.length >= 6 ? withAdded : items;
+        final seen = <String>{};
+        return [
+          for (final it in source)
+            if (seen.add(it.contentId)) it,
+        ].take(60).toList();
+      }
+
+      final recentMovies = recentOf(catalog?.movies ?? const <Item>[]);
+      if (recentMovies.length >= 4) {
+        addCategory(_HomeRow('recentes-filmes',
+            'Adicionados recentemente — Filmes', recentMovies.take(18).toList(),
+            kind: Kind.movie,
+            fixedItems: recentMovies,
+            total: recentMovies.length));
+      }
+      final recentSeries = recentOf(catalog?.series ?? const <Item>[]);
+      if (recentSeries.length >= 4) {
+        addCategory(_HomeRow('recentes-series',
+            'Adicionados recentemente — Séries', recentSeries.take(18).toList(),
+            kind: Kind.series,
+            fixedItems: recentSeries,
+            total: recentSeries.length));
+      }
       if (bestMovies.length >= 4) {
         addCategory(_HomeRow(
             'melhores-filmes', 'Melhores filmes', bestMovies.take(18).toList(),
@@ -16654,6 +16764,13 @@ class _HomePageState extends State<HomePage> {
         addRow(_HomeRow('ao-vivo', 'Ao vivo', live,
             kind: Kind.live, total: catalog?.live.length ?? 0));
       }
+      // Ordem das fileiras mudou (ex.: Recentes entraram): a
+      // próxima rolagem vertical não pode ser deduplicada pela
+      // zona antiga de mesmo número.
+      if (_homeRows.map((r) => r.id).join('|') !=
+          rows.map((r) => r.id).join('|')) {
+        _lastScrolledZone = -1;
+      }
       _homeRows = rows;
       // Chips: só as categorias presentes na Home (Melhores
       // vira "Em alta") — nenhum chip morto nem salto p/
@@ -16668,8 +16785,12 @@ class _HomePageState extends State<HomePage> {
             r.id == 'ao-vivo') {
           continue;
         }
-        final label =
-            r.id == 'melhores-filmes' ? 'Em alta' : r.title.split(' • ').first;
+        final label = switch (r.id) {
+          'melhores-filmes' => 'Em alta',
+          'recentes-filmes' => 'Filmes recentes',
+          'recentes-series' => 'Séries recentes',
+          _ => r.title.split(' • ').first,
+        };
         if (!chipLabels.add(seriesKey(label))) continue;
         chips.add((label, _chipIcon(label), i));
       }
@@ -19637,8 +19758,8 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // Fire TV Lite: cache de imagens bem enxuto (cards menores e
   // decode limitado; Hero/detalhes no máximo 960x540).
-  PaintingBinding.instance.imageCache.maximumSize = 48;
-  PaintingBinding.instance.imageCache.maximumSizeBytes = 8 << 20;
+  PaintingBinding.instance.imageCache.maximumSize = 56;
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 12 << 20;
   WidgetsBinding.instance.addObserver(_MemoryGuard());
   MediaKit.ensureInitialized();
   // Erro inesperado de UI/imagem não fecha o app no Fire Stick:
