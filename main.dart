@@ -275,7 +275,7 @@ class PlayerRouteGuard {
   static bool get isOpen => _open;
   static bool get transitioning =>
       DateTime.now().difference(_lastTransition) <
-      const Duration(milliseconds: 700);
+      const Duration(milliseconds: 300);
   static bool tryAcquire() {
     if (_open || transitioning) return false;
     _open = true;
@@ -291,7 +291,7 @@ class PlayerRouteGuard {
 
   static Future<void> releaseAfterClose() async {
     _lastTransition = DateTime.now();
-    await Future<void>.delayed(const Duration(milliseconds: 700));
+    await Future<void>.delayed(const Duration(milliseconds: 300));
     _open = false;
     _lastTransition = DateTime.now();
   }
@@ -7141,7 +7141,6 @@ class FocusBox extends StatefulWidget {
 
 class _FocusBoxState extends State<FocusBox> {
   bool on = false;
-  static DateTime _lastFocusScroll = DateTime.fromMillisecondsSinceEpoch(0);
   @override
   Widget build(BuildContext context) {
     Theme.of(context); // redesenha ao trocar claro/escuro
@@ -7174,7 +7173,7 @@ class _FocusBoxState extends State<FocusBox> {
             },
       onFocusChange: (v) {
         setState(() => on = v);
-        if (v && !PlayerRouteGuard.isOpen && !PlayerRouteGuard.transitioning) {
+        if (v && !PlayerRouteGuard.isOpen) {
           navClick();
           widget.onFocus?.call();
           // Home (tvFocusStyle): NUNCA ensureVisible no
@@ -7185,18 +7184,12 @@ class _FocusBoxState extends State<FocusBox> {
           if (!widget.ensureVisibleOnFocus || widget.tvFocusStyle) return;
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (!mounted) return;
-            // toque isolado: desliza 160ms. Segurando a seta:
-            // sem fila de animações, acompanha o foco na hora.
-            final now = DateTime.now();
-            final rapid = now.difference(_lastFocusScroll) <
-                const Duration(milliseconds: 190);
-            _lastFocusScroll = now;
+            // Rolagem instantanea, como nas versoes antigas: sem
+            // fila de animacoes brigando com a seta seguinte.
             Scrollable.ensureVisible(
               context,
               alignment: widget.ensureAlignment,
-              duration:
-                  rapid ? Duration.zero : const Duration(milliseconds: 90),
-              curve: Curves.easeOutCubic,
+              duration: Duration.zero,
             );
           });
         }
@@ -7209,7 +7202,7 @@ class _FocusBoxState extends State<FocusBox> {
       // Nada de blur contínuo durante a navegação.
       child: AnimatedScale(
         scale: on && widget.scaleOnFocus ? widget.focusScale : 1.0,
-        duration: const Duration(milliseconds: 120),
+        duration: Duration.zero,
         curve: Curves.easeOutCubic,
         child: RepaintBoundary(
           child: Container(
@@ -11139,37 +11132,25 @@ class _DetailPageState extends State<DetailPage> {
     });
   }
 
+  // Foco simples, como antigamente: pede na hora; se o item ainda
+  // nao montou (episodio de lista preguicosa), rola um pouco e
+  // tenta no frame seguinte. Um token cancela o pedido anterior:
+  // nenhuma tentativa velha rouba o foco de um toque mais novo.
   void _focusId(String id, [int attempt = 0]) {
     final token = ++_focusToken;
-    if (attempt == 0 &&
-        mounted &&
-        (ModalRoute.of(context)?.isCurrent ?? false)) {
-      final node = _node(id);
-      if (node.context != null) node.requestFocus();
-      if (node.hasFocus) return;
-    }
+    if (!mounted || _playerOpen) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? false)) return;
+    final node = _node(id);
+    if (node.context != null) node.requestFocus();
+    if (node.hasFocus || attempt >= 30) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || token != _focusToken || _playerOpen) return;
-      if (!(ModalRoute.of(context)?.isCurrent ?? false)) {
-        if (attempt < 20) {
-          Future<void>.delayed(const Duration(milliseconds: 120), () {
-            if (mounted && token == _focusToken) _focusId(id, attempt + 1);
-          });
-        }
-        return;
+      if (id.startsWith('ep-') && _scroll.hasClients) {
+        final target =
+            (_scroll.offset + 240).clamp(0.0, _scroll.position.maxScrollExtent);
+        if (target != _scroll.offset) _scroll.jumpTo(target);
       }
-      final node = _node(id);
-      if (node.context != null) node.requestFocus();
-      if (!node.hasFocus && attempt < 30) {
-        // Episódio ainda não montado (lista preguiçosa): rola um
-        // pouco na direção dele e tenta de novo, sem perder o foco.
-        if (id.startsWith('ep-') && _scroll.hasClients) {
-          final target = (_scroll.offset + 240)
-              .clamp(0.0, _scroll.position.maxScrollExtent);
-          if (target != _scroll.offset) _scroll.jumpTo(target);
-        }
-        _focusId(id, attempt + 1);
-      }
+      _focusId(id, attempt + 1);
     });
   }
 
@@ -11215,8 +11196,23 @@ class _DetailPageState extends State<DetailPage> {
       }
     }
     if (!found) {
-      _restoreFocus();
-      return;
+      // Sem foco (voltou do player/dialogo): parte do ultimo item
+      // conhecido e JA move nesta primeira seta, sem consumir o
+      // toque so para recolocar o foco.
+      final last = _lastFocusId;
+      var placed = false;
+      for (var r = 0; r < _rows.length && !placed; r++) {
+        final c = _rows[r].$2.indexOf(last ?? '');
+        if (c >= 0) {
+          _rowIdx = r;
+          _colIdx = c;
+          placed = true;
+        }
+      }
+      if (!placed) {
+        _rowIdx = _rows.length > 1 ? 1 : 0;
+        _colIdx = 0;
+      }
     }
     if (left) _focusAt(_rowIdx, _colIdx - 1);
     if (right) _focusAt(_rowIdx, _colIdx + 1);
@@ -12097,7 +12093,6 @@ class _DetailPageState extends State<DetailPage> {
                                     width: 240,
                                     child: FilledButton.icon(
                                       focusNode: _node('play'),
-                                      autofocus: true,
                                       style: ButtonStyle(
                                         minimumSize:
                                             const WidgetStatePropertyAll(
@@ -13085,7 +13080,6 @@ class _BrowsePageState extends State<BrowsePage> {
   String? _pendingGroup;
   bool _hasPendingGroup = false;
   Timer? _catTimer;
-  DateTime? _lastArrowAt;
   final _menuNodes = [for (var i = 0; i < 6; i++) FocusNode()];
   final _catNodes = <int, FocusNode>{};
   final _gridNodes = <int, FocusNode>{};
@@ -13258,15 +13252,17 @@ class _BrowsePageState extends State<BrowsePage> {
     }
     if (!_hasCategories && _base.isEmpty) _zone = 3;
     AppState.catalogVersionNotifier.addListener(_onCatalogChanged);
+    HardwareKeyboard.instance.addHandler(_hardwareBrowseKeys);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (_catIdx > 0) _scrollCatTo(_catIdx);
-      // Foco inicial garantido (categoria profunda do "Ver tudo"
-      // pode não estar montada p/ o autofocus do tile).
+      // Foco inicial unico e explicito (sem autofocus concorrendo).
       if (_hasCategories) {
         _focusCat(_catIdx, applyNow: true);
       } else if (_shown.isNotEmpty) {
         _focusGrid(_gridIdx);
+      } else {
+        _focusEmpty();
       }
       EnrichmentQueue.enqueue(_base.take(8));
       // Abriu pelo cache enxuto: completa a lista agora (deduplicado
@@ -13278,6 +13274,7 @@ class _BrowsePageState extends State<BrowsePage> {
   @override
   void dispose() {
     AppState.catalogVersionNotifier.removeListener(_onCatalogChanged);
+    HardwareKeyboard.instance.removeHandler(_hardwareBrowseKeys);
     for (final n in _menuNodes) {
       n.dispose();
     }
@@ -13297,6 +13294,9 @@ class _BrowsePageState extends State<BrowsePage> {
   // Listas preguiçosas: o destino pode ainda não estar montado no
   // frame da seta. Rolamos primeiro e tentamos de novo por alguns
   // frames; um toque mais novo cancela a tentativa anterior.
+  // Re-ask curto no frame seguinte se o destino ainda nao montou
+  // (lista preguicosa apos a rolagem). Token cancela o pedido
+  // anterior; nada fica tentando roubar foco depois.
   void _requestFocus(FocusNode node, int token, [int attempt = 0]) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
@@ -13306,10 +13306,42 @@ class _BrowsePageState extends State<BrowsePage> {
         return;
       }
       if (node.context != null) node.requestFocus();
-      if (!node.hasFocus && attempt < 8) {
+      if (!node.hasFocus && attempt < 2) {
         _requestFocus(node, token, attempt + 1);
       }
     });
+  }
+
+  bool get _anyBrowseFocus =>
+      _menuNodes.any((n) => n.hasFocus) ||
+      _catNodes.values.any((n) => n.hasFocus) ||
+      _gridNodes.values.any((n) => n.hasFocus) ||
+      _emptyNode.hasFocus;
+
+  // Reserva exclusiva: so age quando NENHUM item da tela tem foco
+  // (ex.: voltou do player e o foco caiu). Com foco, quem manda e
+  // o Focus da tela; aqui nunca move duas vezes. A primeira seta
+  // ja move a partir da zona lembrada.
+  bool _hardwareBrowseKeys(KeyEvent event) {
+    if (event is KeyUpEvent || !mounted || topRouteIsPlayer.value) {
+      return false;
+    }
+    if (!(ModalRoute.of(context)?.isCurrent ?? false)) return false;
+    if (_anyBrowseFocus) return false;
+    final k = event.logicalKey;
+    final arrow = k == LogicalKeyboardKey.arrowUp ||
+        k == LogicalKeyboardKey.arrowDown ||
+        k == LogicalKeyboardKey.arrowLeft ||
+        k == LogicalKeyboardKey.arrowRight;
+    if (arrow) {
+      _handleKey(_emptyNode, event);
+      return true;
+    }
+    if (TvNav.isSelect(k) && event is! KeyRepeatEvent) {
+      _restoreFocus();
+      return true;
+    }
+    return false;
   }
 
   void _scrollCatTo(int i) {
@@ -13504,14 +13536,8 @@ class _BrowsePageState extends State<BrowsePage> {
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     final k = event.logicalKey;
-    if (event is KeyRepeatEvent) {
-      final now = DateTime.now();
-      if (_lastArrowAt != null &&
-          now.difference(_lastArrowAt!) < const Duration(milliseconds: 55)) {
-        return KeyEventResult.handled;
-      }
-      _lastArrowAt = now;
-    }
+    // Sem trava de repeticao: segurar a seta anda um item por
+    // repeticao do controle, continuo e previsivel.
     final up = k == LogicalKeyboardKey.arrowUp;
     final down = k == LogicalKeyboardKey.arrowDown;
     final left = k == LogicalKeyboardKey.arrowLeft;
@@ -13723,7 +13749,7 @@ class _BrowsePageState extends State<BrowsePage> {
                                     label: _groupLabel(g),
                                     selected: selected,
                                     focusNode: _catNode(i),
-                                    autofocus: i == _catIdx,
+                                    autofocus: false,
                                     onFocus: () {
                                       _zone = 1;
                                       _catIdx = i;
@@ -13758,7 +13784,7 @@ class _BrowsePageState extends State<BrowsePage> {
                                           const SizedBox(height: 16),
                                           FilledButton.icon(
                                             focusNode: _emptyNode,
-                                            autofocus: !_hasCategories,
+                                            autofocus: false,
                                             onPressed: _isSpecialGroup
                                                 ? () => _focusCat(_catIdx)
                                                 : () => navigateFromMenu(
@@ -13807,7 +13833,7 @@ class _BrowsePageState extends State<BrowsePage> {
                                       horizontal: widget.kind == Kind.live,
                                       width: posterCardWidth,
                                       focusNode: _gridNode(i),
-                                      autofocus: !_hasCategories && i == 0,
+                                      autofocus: false,
                                       ensureVisibleOnFocus: false,
                                       scaleOnFocus: false,
                                       showMetaOverlay: group == _catContinuar,
@@ -13857,15 +13883,19 @@ class _SearchPageState extends State<SearchPage> {
   // não descia até elas.
   final _keyNodes = [for (var i = 0; i < keys.length + 2; i++) FocusNode()];
   final _keyScroll = ScrollController();
-  DateTime? _lastKeyArrowAt;
   int _keyCols = 6;
   final _queryNode = FocusNode();
+  // Menu do topo com nos proprios: cima do campo sobe p/ ele,
+  // baixo do menu volta ao campo. Nada de travessia geometrica.
+  final _menuNodes = [for (var i = 0; i < 6; i++) FocusNode()];
+  int _menuIdx = 4; // Buscar
+  bool _inMenu = false;
+  String _zone = 'teclado'; // menu | campo | teclado | resultados
   // Resultados com matriz própria (antes era travessia geométrica:
   // voltar dos resultados p/ o teclado/campo era imprevisível).
   final _resultNodes = <int, FocusNode>{};
   int _resultIdx = 0;
   int _lastKeyIdx = 0;
-  DateTime? _lastResultArrowAt;
   FocusNode _resultNode(int i) =>
       _resultNodes.putIfAbsent(i, () => FocusNode());
 
@@ -13943,13 +13973,6 @@ class _SearchPageState extends State<SearchPage> {
     if (!isArrow) return KeyEventResult.ignored;
     final idx = _keyNodes.indexWhere((n) => n.hasFocus);
     if (idx < 0) return KeyEventResult.ignored;
-    final now = DateTime.now();
-    if (event is KeyRepeatEvent &&
-        _lastKeyArrowAt != null &&
-        now.difference(_lastKeyArrowAt!) < const Duration(milliseconds: 130)) {
-      return KeyEventResult.handled;
-    }
-    _lastKeyArrowAt = now;
     final cells = _keyCells(_keyCols);
     final (row, col, span) = cells[idx];
     int? target;
@@ -14011,14 +14034,6 @@ class _SearchPageState extends State<SearchPage> {
         k == LogicalKeyboardKey.arrowLeft ||
         k == LogicalKeyboardKey.arrowRight;
     if (!isArrow || results.isEmpty) return KeyEventResult.ignored;
-    final now = DateTime.now();
-    if (event is KeyRepeatEvent &&
-        _lastResultArrowAt != null &&
-        now.difference(_lastResultArrowAt!) <
-            const Duration(milliseconds: 55)) {
-      return KeyEventResult.handled;
-    }
-    _lastResultArrowAt = now;
     final w = MediaQuery.of(context).size.width;
     final gridW = w - (w < 900 ? 280 : 330) - 24 - tvSafeX;
     final cols = max(1, (gridW / 150).ceil());
@@ -14046,20 +14061,110 @@ class _SearchPageState extends State<SearchPage> {
     return KeyEventResult.handled;
   }
 
-  // Campo de busca: baixo desce à última tecla, direita vai ao
-  // primeiro resultado (explícito, sem travessia geométrica).
+  // Campo de busca: cima sobe ao menu, baixo desce a ultima
+  // tecla, direita vai ao primeiro resultado, esquerda fica.
+  // Explicito, sem travessia geometrica vazando p/ outra zona.
   KeyEventResult _handleQueryArrow(KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
-    if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final k = event.logicalKey;
+    if (k == LogicalKeyboardKey.arrowUp) {
+      _menuNodes[_menuIdx].requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.arrowDown) {
       _keyNodes[_lastKeyIdx].requestFocus();
       return KeyEventResult.handled;
     }
-    if (event.logicalKey == LogicalKeyboardKey.arrowRight &&
-        results.isNotEmpty) {
+    if (k == LogicalKeyboardKey.arrowRight && results.isNotEmpty) {
       _resultNode(0).requestFocus();
       return KeyEventResult.handled;
     }
+    if (k == LogicalKeyboardKey.arrowLeft ||
+        k == LogicalKeyboardKey.arrowRight) {
+      return KeyEventResult.handled;
+    }
     return KeyEventResult.ignored;
+  }
+
+  // Menu do topo na busca: esquerda/direita anda no menu, baixo
+  // volta ao campo, cima fica. So age com o menu focado.
+  KeyEventResult _handleMenuArrow(KeyEvent event) {
+    if (event is KeyUpEvent || !_inMenu) return KeyEventResult.ignored;
+    final k = event.logicalKey;
+    if (k == LogicalKeyboardKey.arrowLeft) {
+      _menuIdx = (_menuIdx - 1).clamp(0, _menuNodes.length - 1);
+      _menuNodes[_menuIdx].requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.arrowRight) {
+      _menuIdx = (_menuIdx + 1).clamp(0, _menuNodes.length - 1);
+      _menuNodes[_menuIdx].requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.arrowDown) {
+      _queryNode.requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.arrowUp) return KeyEventResult.handled;
+    return KeyEventResult.ignored;
+  }
+
+  bool get _anySearchFocus =>
+      _inMenu ||
+      _queryNode.hasFocus ||
+      _keyNodes.any((n) => n.hasFocus) ||
+      _resultNodes.values.any((n) => n.hasFocus);
+
+  void _restoreSearchFocus() {
+    switch (_zone) {
+      case 'menu':
+        _menuNodes[_menuIdx].requestFocus();
+      case 'campo':
+        _queryNode.requestFocus();
+      case 'resultados':
+        if (results.isNotEmpty) {
+          _resultNode(_resultIdx.clamp(0, min(results.length, 120) - 1))
+              .requestFocus();
+        } else {
+          _keyNodes[_lastKeyIdx].requestFocus();
+        }
+      default:
+        _keyNodes[_lastKeyIdx].requestFocus();
+    }
+  }
+
+  // Reserva exclusiva sem foco: primeira seta recoloca na zona
+  // lembrada e ja move. Com foco, os tratadores da zona mandam.
+  bool _hardwareSearchKeys(KeyEvent event) {
+    if (event is KeyUpEvent || !mounted || topRouteIsPlayer.value) {
+      return false;
+    }
+    if (!(ModalRoute.of(context)?.isCurrent ?? false)) return false;
+    if (_anySearchFocus) return false;
+    final k = event.logicalKey;
+    final arrow = k == LogicalKeyboardKey.arrowUp ||
+        k == LogicalKeyboardKey.arrowDown ||
+        k == LogicalKeyboardKey.arrowLeft ||
+        k == LogicalKeyboardKey.arrowRight;
+    if (arrow) {
+      _restoreSearchFocus();
+      switch (_zone) {
+        case 'menu':
+          _handleMenuArrow(event);
+        case 'campo':
+          _handleQueryArrow(event);
+        case 'resultados':
+          _handleResultArrow(event);
+        default:
+          _handleKeyArrow(event);
+      }
+      return true;
+    }
+    if (TvNav.isSelect(k) && event is! KeyRepeatEvent) {
+      _restoreSearchFocus();
+      return true;
+    }
+    return false;
   }
 
   void _revealKey(BuildContext ctx) {
@@ -14069,7 +14174,7 @@ class _SearchPageState extends State<SearchPage> {
       Scrollable.ensureVisible(
         ctx,
         alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
-        duration: const Duration(milliseconds: 120),
+        duration: Duration.zero,
         curve: Curves.easeOutCubic,
       );
     });
@@ -14081,6 +14186,15 @@ class _SearchPageState extends State<SearchPage> {
     TvNav.report(screen: 'search', zone: 'teclado', column: 0, element: 'A');
     if (!AppState.catalogComplete) ensureCatalogComplete();
     AppState.catalogVersionNotifier.addListener(_onCatalogChanged);
+    HardwareKeyboard.instance.addHandler(_hardwareSearchKeys);
+    // Foco inicial unico e explicito na tecla A.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          (ModalRoute.of(context)?.isCurrent ?? false) &&
+          !_anySearchFocus) {
+        _keyNodes[0].requestFocus();
+      }
+    });
   }
 
   void _onCatalogChanged() {
@@ -14093,8 +14207,12 @@ class _SearchPageState extends State<SearchPage> {
   @override
   void dispose() {
     AppState.catalogVersionNotifier.removeListener(_onCatalogChanged);
+    HardwareKeyboard.instance.removeHandler(_hardwareSearchKeys);
     _debounce?.cancel();
     for (final n in _keyNodes) {
+      n.dispose();
+    }
+    for (final n in _menuNodes) {
       n.dispose();
     }
     _keyScroll.dispose();
@@ -14161,236 +14279,265 @@ class _SearchPageState extends State<SearchPage> {
     return UnderPlayerIsolation(
       child: Scaffold(
         backgroundColor: opaqueBg,
-        body: TopNavLayout(
-          overlay: false,
-          selected: 'search',
-          onSelect: (id) {
-            if (id != 'search') {
-              navigateFromMenu(
-                context,
-                id,
-                onReturn: () {
-                  if (mounted) setState(() {});
-                },
-              );
-            }
-          },
-          child: ColoredBox(
-            color: opaqueBg,
-            child: Padding(
-              padding: EdgeInsets.zero,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SizedBox(
-                    width: MediaQuery.of(context).size.width < 900 ? 280 : 330,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(tvSafeX, 16, 12, 16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Focus(
-                            canRequestFocus: false,
-                            onKeyEvent: (_, event) => _handleQueryArrow(event),
-                            child: FocusBox(
-                              focusNode: _queryNode,
-                              onFocus: () => TvNav.report(
-                                  screen: 'search',
-                                  zone: 'campo',
-                                  column: 0,
-                                  element: 'Buscar'),
-                              onTap: _openDeviceKeyboard,
-                              child: Container(
-                                width: double.infinity,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 12,
+        body: Focus(
+          canRequestFocus: false,
+          onKeyEvent: (_, event) => _handleMenuArrow(event),
+          child: TopNavLayout(
+            overlay: false,
+            selected: 'search',
+            focusNodes: _menuNodes,
+            onFocusIndex: (i) {
+              _inMenu = true;
+              _zone = 'menu';
+              _menuIdx = i;
+            },
+            onSelect: (id) {
+              if (id != 'search') {
+                navigateFromMenu(
+                  context,
+                  id,
+                  onReturn: () {
+                    if (mounted) setState(() {});
+                  },
+                );
+              }
+            },
+            child: ColoredBox(
+              color: opaqueBg,
+              child: Padding(
+                padding: EdgeInsets.zero,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SizedBox(
+                      width:
+                          MediaQuery.of(context).size.width < 900 ? 280 : 330,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(tvSafeX, 16, 12, 16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Focus(
+                              canRequestFocus: false,
+                              onKeyEvent: (_, event) =>
+                                  _handleQueryArrow(event),
+                              child: FocusBox(
+                                focusNode: _queryNode,
+                                onFocus: () {
+                                  _inMenu = false;
+                                  _zone = 'campo';
+                                  TvNav.report(
+                                      screen: 'search',
+                                      zone: 'campo',
+                                      column: 0,
+                                      element: 'Buscar');
+                                },
+                                onTap: _openDeviceKeyboard,
+                                child: Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 12,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: panel,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Row(children: [
+                                    const Icon(Icons.search, size: 20),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                        child: Text(
+                                      query.isEmpty
+                                          ? 'OK: teclado do aparelho'
+                                          : query,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 20),
+                                    )),
+                                  ]),
                                 ),
-                                decoration: BoxDecoration(
-                                  color: panel,
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Row(children: [
-                                  const Icon(Icons.search, size: 20),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                      child: Text(
-                                    query.isEmpty
-                                        ? 'OK: teclado do aparelho'
-                                        : query,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 20),
-                                  )),
-                                ]),
                               ),
                             ),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            searchingRemote
-                                ? 'Buscando também por ator, diretor e gênero…'
-                                : 'Busque por título, ator, diretor ou gênero.',
-                            style: TextStyle(color: muted, fontSize: 13),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            AppState.catalogStatusLabel,
-                            style: TextStyle(color: muted, fontSize: 13),
-                          ),
-                          const SizedBox(height: 14),
-                          Expanded(
-                            child: Focus(
-                              canRequestFocus: false,
-                              onKeyEvent: (_, event) => _handleKeyArrow(event),
-                              child: SingleChildScrollView(
-                                controller: _keyScroll,
-                                child: LayoutBuilder(
-                                  builder: (context, constraints) {
-                                    final cols =
-                                        constraints.maxWidth >= 260 ? 6 : 5;
-                                    _keyCols = cols;
-                                    final keyW = (constraints.maxWidth -
-                                            (cols - 1) * 6) /
-                                        cols;
-                                    final cells = _keyCells(cols);
-                                    final rowCount = cells.last.$1 + 1;
-                                    Widget keyButton(int i) {
-                                      final span = cells[i].$3;
-                                      final w = keyW * span + (span - 1) * 6;
-                                      final isSpace =
-                                          i < keys.length && keys[i] == ' ';
-                                      return SizedBox(
-                                        width: w,
-                                        height: 42,
-                                        child: OutlinedButton(
-                                          focusNode: _keyNodes[i],
-                                          autofocus: i == 0,
-                                          style: OutlinedButton.styleFrom(
-                                            padding: EdgeInsets.zero,
+                            const SizedBox(height: 8),
+                            Text(
+                              searchingRemote
+                                  ? 'Buscando também por ator, diretor e gênero…'
+                                  : 'Busque por título, ator, diretor ou gênero.',
+                              style: TextStyle(color: muted, fontSize: 13),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              AppState.catalogStatusLabel,
+                              style: TextStyle(color: muted, fontSize: 13),
+                            ),
+                            const SizedBox(height: 14),
+                            Expanded(
+                              child: Focus(
+                                canRequestFocus: false,
+                                onKeyEvent: (_, event) =>
+                                    _handleKeyArrow(event),
+                                child: SingleChildScrollView(
+                                  controller: _keyScroll,
+                                  child: LayoutBuilder(
+                                    builder: (context, constraints) {
+                                      final cols =
+                                          constraints.maxWidth >= 260 ? 6 : 5;
+                                      _keyCols = cols;
+                                      final keyW = (constraints.maxWidth -
+                                              (cols - 1) * 6) /
+                                          cols;
+                                      final cells = _keyCells(cols);
+                                      final rowCount = cells.last.$1 + 1;
+                                      Widget keyButton(int i) {
+                                        final span = cells[i].$3;
+                                        final w = keyW * span + (span - 1) * 6;
+                                        final isSpace =
+                                            i < keys.length && keys[i] == ' ';
+                                        return SizedBox(
+                                          width: w,
+                                          height: 42,
+                                          child: OutlinedButton(
+                                            focusNode: _keyNodes[i],
+                                            autofocus: false,
+                                            style: OutlinedButton.styleFrom(
+                                              padding: EdgeInsets.zero,
+                                            ),
+                                            onFocusChange: (v) {
+                                              if (v) {
+                                                _inMenu = false;
+                                                _zone = 'teclado';
+                                                _lastKeyIdx = i;
+                                                TvNav.report(
+                                                    screen: 'search',
+                                                    zone: 'teclado',
+                                                    column: i,
+                                                    element: i < keys.length
+                                                        ? (isSpace
+                                                            ? 'Espaço'
+                                                            : keys[i])
+                                                        : i == keys.length
+                                                            ? 'Apagar'
+                                                            : 'Limpar');
+                                                _revealKey(
+                                                    _keyNodes[i].context ??
+                                                        context);
+                                              }
+                                            },
+                                            onPressed: () {
+                                              if (i < keys.length) {
+                                                _setQuery(query + keys[i]);
+                                              } else if (i == keys.length) {
+                                                _setQuery(query.isEmpty
+                                                    ? ''
+                                                    : query.substring(
+                                                        0, query.length - 1));
+                                              } else {
+                                                _setQuery('');
+                                              }
+                                            },
+                                            child: i < keys.length
+                                                ? Text(isSpace ? '␣' : keys[i])
+                                                : i == keys.length
+                                                    ? const Row(
+                                                        mainAxisSize:
+                                                            MainAxisSize.min,
+                                                        children: [
+                                                          Icon(Icons.backspace,
+                                                              size: 18),
+                                                          SizedBox(width: 4),
+                                                          Text('Apagar'),
+                                                        ],
+                                                      )
+                                                    : const Text('Limpar'),
                                           ),
-                                          onFocusChange: (v) {
-                                            if (v) {
-                                              _lastKeyIdx = i;
-                                              TvNav.report(
-                                                  screen: 'search',
-                                                  zone: 'teclado',
-                                                  column: i,
-                                                  element: i < keys.length
-                                                      ? (isSpace
-                                                          ? 'Espaço'
-                                                          : keys[i])
-                                                      : i == keys.length
-                                                          ? 'Apagar'
-                                                          : 'Limpar');
-                                              _revealKey(_keyNodes[i].context ??
-                                                  context);
-                                            }
-                                          },
-                                          onPressed: () {
-                                            if (i < keys.length) {
-                                              _setQuery(query + keys[i]);
-                                            } else if (i == keys.length) {
-                                              _setQuery(query.isEmpty
-                                                  ? ''
-                                                  : query.substring(
-                                                      0, query.length - 1));
-                                            } else {
-                                              _setQuery('');
-                                            }
-                                          },
-                                          child: i < keys.length
-                                              ? Text(isSpace ? '␣' : keys[i])
-                                              : i == keys.length
-                                                  ? const Row(
-                                                      mainAxisSize:
-                                                          MainAxisSize.min,
-                                                      children: [
-                                                        Icon(Icons.backspace,
-                                                            size: 18),
-                                                        SizedBox(width: 4),
-                                                        Text('Apagar'),
-                                                      ],
-                                                    )
-                                                  : const Text('Limpar'),
-                                        ),
-                                      );
-                                    }
+                                        );
+                                      }
 
-                                    return Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        for (var r = 0; r < rowCount; r++) ...[
-                                          Row(
-                                            children: [
-                                              for (var i = 0;
-                                                  i < cells.length;
-                                                  i++)
-                                                if (cells[i].$1 == r) ...[
-                                                  if (cells[i].$2 > 0 &&
-                                                      i > 0 &&
-                                                      cells[i - 1].$1 == r)
-                                                    const SizedBox(width: 6),
-                                                  keyButton(i),
-                                                ],
-                                            ],
-                                          ),
-                                          if (r < rowCount - 1)
-                                            const SizedBox(height: 6),
+                                      return Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          for (var r = 0;
+                                              r < rowCount;
+                                              r++) ...[
+                                            Row(
+                                              children: [
+                                                for (var i = 0;
+                                                    i < cells.length;
+                                                    i++)
+                                                  if (cells[i].$1 == r) ...[
+                                                    if (cells[i].$2 > 0 &&
+                                                        i > 0 &&
+                                                        cells[i - 1].$1 == r)
+                                                      const SizedBox(width: 6),
+                                                    keyButton(i),
+                                                  ],
+                                              ],
+                                            ),
+                                            if (r < rowCount - 1)
+                                              const SizedBox(height: 6),
+                                          ],
                                         ],
-                                      ],
-                                    );
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: results.isEmpty
+                          ? const Center(child: Text('Nenhum resultado'))
+                          : Focus(
+                              canRequestFocus: false,
+                              onKeyEvent: (_, event) =>
+                                  _handleResultArrow(event),
+                              child: GridView.builder(
+                                cacheExtent: 70,
+                                padding: const EdgeInsets.fromLTRB(
+                                  24,
+                                  16,
+                                  tvSafeX,
+                                  24,
+                                ),
+                                gridDelegate:
+                                    const SliverGridDelegateWithMaxCrossAxisExtent(
+                                  maxCrossAxisExtent: 150,
+                                  childAspectRatio: 0.66,
+                                  crossAxisSpacing: 0,
+                                  mainAxisSpacing: 0,
+                                ),
+                                itemCount: min(results.length, 120),
+                                itemBuilder: (_, i) => Poster(
+                                  key: ValueKey('busca-${results[i].cardKey}'),
+                                  item: results[i],
+                                  width: posterCardWidth,
+                                  focusNode: _resultNode(i),
+                                  onFocus: () {
+                                    _inMenu = false;
+                                    _zone = 'resultados';
+                                    _resultIdx = i;
+                                    TvNav.report(
+                                        screen: 'search',
+                                        zone: 'resultados',
+                                        column: i,
+                                        element: results[i].name);
+                                  },
+                                  onTap: () async {
+                                    _resultIdx = i;
+                                    await openItem(context, results[i]);
+                                    if (mounted) _restoreSearchFocus();
                                   },
                                 ),
                               ),
                             ),
-                          ),
-                        ],
-                      ),
                     ),
-                  ),
-                  Expanded(
-                    child: results.isEmpty
-                        ? const Center(child: Text('Nenhum resultado'))
-                        : Focus(
-                            canRequestFocus: false,
-                            onKeyEvent: (_, event) => _handleResultArrow(event),
-                            child: GridView.builder(
-                              cacheExtent: 70,
-                              padding: const EdgeInsets.fromLTRB(
-                                24,
-                                16,
-                                tvSafeX,
-                                24,
-                              ),
-                              gridDelegate:
-                                  const SliverGridDelegateWithMaxCrossAxisExtent(
-                                maxCrossAxisExtent: 150,
-                                childAspectRatio: 0.66,
-                                crossAxisSpacing: 0,
-                                mainAxisSpacing: 0,
-                              ),
-                              itemCount: min(results.length, 120),
-                              itemBuilder: (_, i) => Poster(
-                                key: ValueKey('busca-${results[i].cardKey}'),
-                                item: results[i],
-                                width: posterCardWidth,
-                                focusNode: _resultNode(i),
-                                onFocus: () {
-                                  _resultIdx = i;
-                                  TvNav.report(
-                                      screen: 'search',
-                                      zone: 'resultados',
-                                      column: i,
-                                      element: results[i].name);
-                                },
-                                onTap: () => openItem(context, results[i]),
-                              ),
-                            ),
-                          ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -15264,9 +15411,6 @@ class _HomePageState extends State<HomePage> {
   // Círculos: 0 Ao vivo, 1 Filmes, 2 Séries, 3 Configurações.
   final _circleNodes = [for (var i = 0; i < 4; i++) FocusNode()];
   bool _initialFocusDone = false;
-  DateTime? _lastArrowAt;
-  Timer? _focusWatchdog;
-  int _recoveryToken = 0;
   Timer? _delayedRefreshTimer;
   Timer? _delayedWorkTimer;
   bool loading = false;
@@ -15290,26 +15434,18 @@ class _HomePageState extends State<HomePage> {
   bool get _anyHomeFocus =>
       _topNodes.any((n) => n.hasFocus) || _circleNodes.any((n) => n.hasFocus);
 
+  // Foco direto no no lembrado, sem re-ask em frame seguinte:
+  // os circulos/icones estao sempre montados na Home.
   void _focusTop(int i) {
     _zone = 0;
     _topIdx = i.clamp(0, _topNodes.length - 1);
     _topNodes[_topIdx].requestFocus();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !_topNodes[_topIdx].hasFocus) {
-        _topNodes[_topIdx].requestFocus();
-      }
-    });
   }
 
   void _focusCircle(int i) {
     _zone = 1;
     _circleIdx = i.clamp(0, _circleNodes.length - 1);
     _circleNodes[_circleIdx].requestFocus();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !_circleNodes[_circleIdx].hasFocus) {
-        _circleNodes[_circleIdx].requestFocus();
-      }
-    });
   }
 
   void _restoreFocus() {
@@ -15327,36 +15463,12 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
-  // Foco morto após voltar do player/sessão longa: tentativas
-  // escalonadas recolocam o foco no círculo/ícone lembrado e
-  // o tratador de setas é re-registrado sem duplicar. A
-  // primeira seta já move a partir da matriz.
+  // Voltou do player: recoloca o foco uma vez no circulo/icone
+  // lembrado. Sem vigia periodica nem tentativas escalonadas:
+  // se o foco cair, a primeira seta ja move a partir da matriz
+  // (zona/indice lembrados), nunca parece controle morto.
   void _onPlayerRouteChanged() {
-    if (!topRouteIsPlayer.value) _scheduleFocusRecovery();
-  }
-
-  void _scheduleFocusRecovery() {
-    final token = ++_recoveryToken;
-    HardwareKeyboard.instance.removeHandler(_homeKeyHandler);
-    HardwareKeyboard.instance.addHandler(_homeKeyHandler);
-    FocusManager.instance.removeEarlyKeyEventHandler(_consumeHomeArrows);
-    FocusManager.instance.addEarlyKeyEventHandler(_consumeHomeArrows);
-    for (final delay in const [
-      Duration.zero,
-      Duration(milliseconds: 300),
-      Duration(milliseconds: 800),
-      Duration(milliseconds: 1600),
-    ]) {
-      Future<void>.delayed(delay, () {
-        if (!mounted ||
-            token != _recoveryToken ||
-            topRouteIsPlayer.value ||
-            !(ModalRoute.of(context)?.isCurrent ?? false)) {
-          return;
-        }
-        if (!_anyHomeFocus) _restoreFocus();
-      });
-    }
+    if (!topRouteIsPlayer.value) _restoreFocus();
   }
 
   // Trava da travessia geométrica: consome só as setas
@@ -15391,13 +15503,6 @@ class _HomePageState extends State<HomePage> {
         k != LogicalKeyboardKey.arrowRight) {
       return false;
     }
-    final now = DateTime.now();
-    if (event is KeyRepeatEvent &&
-        _lastArrowAt != null &&
-        now.difference(_lastArrowAt!) < const Duration(milliseconds: 55)) {
-      return true;
-    }
-    _lastArrowAt = now;
     TvNav.report(screen: 'home', key: k);
     final up = k == LogicalKeyboardKey.arrowUp;
     final down = k == LogicalKeyboardKey.arrowDown;
@@ -15423,16 +15528,6 @@ class _HomePageState extends State<HomePage> {
     HardwareKeyboard.instance.addHandler(_homeKeyHandler);
     FocusManager.instance.addEarlyKeyEventHandler(_consumeHomeArrows);
     topRouteIsPlayer.addListener(_onPlayerRouteChanged);
-    _focusWatchdog = Timer.periodic(const Duration(seconds: 3), (_) {
-      if (!mounted ||
-          topRouteIsPlayer.value ||
-          !(ModalRoute.of(context)?.isCurrent ?? false) ||
-          _anyHomeFocus ||
-          loading) {
-        return;
-      }
-      _scheduleFocusRecovery();
-    });
     _boot();
   }
 
@@ -15441,7 +15536,6 @@ class _HomePageState extends State<HomePage> {
     HardwareKeyboard.instance.removeHandler(_homeKeyHandler);
     FocusManager.instance.removeEarlyKeyEventHandler(_consumeHomeArrows);
     topRouteIsPlayer.removeListener(_onPlayerRouteChanged);
-    _focusWatchdog?.cancel();
     _exitHintTimer?.cancel();
     _delayedRefreshTimer?.cancel();
     _delayedWorkTimer?.cancel();
@@ -15639,7 +15733,7 @@ class _HomePageState extends State<HomePage> {
             },
             child: AnimatedScale(
               scale: focused ? 1.06 : 1.0,
-              duration: const Duration(milliseconds: 120),
+              duration: Duration.zero,
               curve: Curves.easeOutCubic,
               child: Container(
                 height: 42,
@@ -15708,7 +15802,7 @@ class _HomePageState extends State<HomePage> {
             },
             child: AnimatedScale(
               scale: focused ? 1.04 : 1.0,
-              duration: const Duration(milliseconds: 120),
+              duration: Duration.zero,
               curve: Curves.easeOutCubic,
               child: Container(
                 width: d,
@@ -16262,43 +16356,27 @@ class _SettingsPageState extends State<SettingsPage> {
     });
   }
 
+  // Foco imediato; se o item ainda nao montou, re-ask curto por
+  // frames (sem esperas de relogio). Token cancela pedido velho.
+  // Destino que saiu da lista cai na linha atual, nunca sem foco.
   void _focusSettingsId(String id, [int attempt = 0]) {
     final token = ++_focusToken;
-    // Foco imediato, como na Home: esperar o próximo frame fazia
-    // toques seguidos recalcularem a partir do item antigo.
-    if (attempt == 0 &&
-        mounted &&
-        (ModalRoute.of(context)?.isCurrent ?? false)) {
-      final node = _node(id);
-      if (node.context != null) node.requestFocus();
-      if (node.hasFocus) return;
+    if (!mounted) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? false)) return;
+    final node = _node(id);
+    if (node.context != null) node.requestFocus();
+    if (node.hasFocus) return;
+    if (attempt >= 12) {
+      if (_focusRows.isNotEmpty) {
+        final r = _focusRowIdx.clamp(0, _focusRows.length - 1);
+        final ids = _focusRows[r].$2;
+        final c = (_rowCols[_focusRows[r].$1] ?? 0).clamp(0, ids.length - 1);
+        if (ids[c] != id) _focusSettingsId(ids[c]);
+      }
+      return;
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || token != _focusToken) return;
-      // Rota ainda em transição ou nó fora da tela: tenta de novo
-      // em vez de desistir e deixar a tela sem foco (controle morto).
-      if (!(ModalRoute.of(context)?.isCurrent ?? false)) {
-        if (attempt < 20) {
-          Future<void>.delayed(const Duration(milliseconds: 120), () {
-            if (mounted && token == _focusToken) {
-              _focusSettingsId(id, attempt + 1);
-            }
-          });
-        }
-        return;
-      }
-      final node = _node(id);
-      if (node.context != null) node.requestFocus();
-      if (!node.hasFocus && attempt < 20) {
-        // destino pode ter saído da lista (ex.: lista apagada):
-        // cai na linha atual, nunca fica sem foco visível.
-        if (attempt == 19 && _focusRows.isNotEmpty) {
-          final r = _focusRowIdx.clamp(0, _focusRows.length - 1);
-          final ids = _focusRows[r].$2;
-          final c = (_rowCols[_focusRows[r].$1] ?? 0).clamp(0, ids.length - 1);
-          _focusSettingsId(ids[c]);
-          return;
-        }
+      if (mounted && token == _focusToken) {
         _focusSettingsId(id, attempt + 1);
       }
     });
@@ -16492,15 +16570,8 @@ class _SettingsPageState extends State<SettingsPage> {
         }
         return;
       }
-      // Foco inicial lógico e visível ao abrir Configurações.
+      // Foco inicial logico e visivel ao abrir Configuracoes.
       _restoreSettingsFocus();
-      Future<void>.delayed(const Duration(milliseconds: 400), () {
-        if (mounted &&
-            (ModalRoute.of(context)?.isCurrent ?? false) &&
-            !_anySettingsFocused) {
-          _restoreSettingsFocus();
-        }
-      });
     });
   }
 
@@ -18653,6 +18724,11 @@ Future<void> main() async {
         title: 'Cinemax',
         navigatorKey: appNavigatorKey,
         navigatorObservers: [PlayerRouteObserver()],
+        // Setas geometricas so valem nas telas simples sem matriz
+        // (perfis, conta, primeira entrada, formularios, dialogos).
+        // Home/grades/detalhes/configuracoes/busca/player consomem
+        // as setas na matriz propria antes de chegar aqui: um dono
+        // por tela, sem dois sistemas movendo o mesmo toque.
         shortcuts: const {
           SingleActivator(LogicalKeyboardKey.arrowUp): DirectionalFocusIntent(
             TraversalDirection.up,
