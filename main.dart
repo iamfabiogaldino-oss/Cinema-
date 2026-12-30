@@ -755,7 +755,6 @@ class Item {
         'dublados',
         'dubladas',
         'dub',
-        'nacional',
         'pt-br',
         'pt br',
         'português',
@@ -769,7 +768,6 @@ class Item {
         'leg',
         'subtitulado',
         'subtitulada',
-        'original',
       ]);
       if (dual || (dub && leg)) return 'Dual Áudio';
       if (dub) return 'Dublado';
@@ -3201,38 +3199,26 @@ Future<List<Item>> loadXtreamEpisodes(Source s, String pwd, Item show) async {
 Future<List<Item>> loadSeriesEpisodesMerged(Item it) async {
   final titleKey = seriesKey(it.series.isNotEmpty ? it.series : it.name);
   final catalog = AppState.catalog;
-  final merged = <Item>[];
-  // Só a versão aberta (dublado continua dublado, legendado
-  // continua legendado): episódio da outra versão não entra,
-  // nem misturado nem como troca no player. O mesmo episódio
-  // na outra lista (mesmo áudio) vira servidor dentro do item.
-  bool sameVersion(Item e) =>
-      it.audioLabel == 'Áudio não informado' || e.audioLabel == it.audioLabel;
-  final epVersions = <String, List<Item>>{};
-  void addAll(List<Item> eps) {
-    for (final e in eps) {
-      if (!sameVersion(e)) continue;
-      if (e.episode > 0) {
-        final list = epVersions['${e.season}x${e.episode}'] ??= [];
-        if (!list.any((x) => x.key == e.key)) list.add(e);
-      } else if (!merged.any((x) => x.key == e.key)) {
-        merged.add(e);
-      }
-    }
-  }
-
+  final collected = <Item>[];
   String yearOf(Item e) => _yearAnyRe.firstMatch(e.name)?.group(0) ?? '';
 
-  // irmãs Xtream: mesmo título limpo, mesmo ano (quando
-  // informado) e MESMA versão (dublado/legendado/dual) —
-  // temporadas separadas e a mesma série na outra lista;
-  // a aberta primeiro. A outra versão é outro card.
+  // Irmãs Xtream: a entrada aberta, a mesma entrada em outra
+  // categoria, temporadas cadastradas separadas e a mesma
+  // série na outra lista — sempre do MESMO áudio do card
+  // aberto (dublado não mistura com legendado). Sem marcador
+  // no card, só irmãs também sem marcador ou a mesma entrada.
+  bool siblingOk(Item e) =>
+      (e.xtreamSeriesId.isNotEmpty &&
+          e.xtreamSeriesId == it.xtreamSeriesId &&
+          e.sourceId == it.sourceId) ||
+      e.audioLabel == it.audioLabel;
   final siblings = <Item>[
     if (it.xtreamSeriesId.isNotEmpty) it,
     for (final e in catalog?.seriesEntriesByTitle[titleKey] ?? const <Item>[])
       if (!(e.xtreamSeriesId == it.xtreamSeriesId &&
-              e.sourceId == it.sourceId) &&
-          sameVersion(e) &&
+              e.sourceId == it.sourceId &&
+              e.group == it.group) &&
+          siblingOk(e) &&
           (yearOf(e).isEmpty || yearOf(it).isEmpty || yearOf(e) == yearOf(it)))
         e,
   ].take(24).toList();
@@ -3244,16 +3230,14 @@ Future<List<Item>> loadSeriesEpisodesMerged(Item it) async {
     if (src == null || src.type != 'xtream') return;
     try {
       final pwd = await (pwdBySource[src.id] ??= sourcePassword(src));
-      addAll(await loadXtreamEpisodes(src, pwd, show));
+      collected.addAll(await loadXtreamEpisodes(src, pwd, show));
     } catch (e) {
       if (primary) primaryError = e;
-      // irmã que falhou não derruba as temporadas que vieram
     }
   }
 
   if (siblings.isNotEmpty) {
     await fetchSibling(siblings.first, primary: true);
-    // demais em lotes pequenos: painel limita conexões simultâneas
     for (var i = 1; i < siblings.length; i += 4) {
       await Future.wait([
         for (final show in siblings.skip(i).take(4))
@@ -3261,28 +3245,13 @@ Future<List<Item>> loadSeriesEpisodesMerged(Item it) async {
       ]);
     }
   }
-  // episódios M3U do catálogo completam o que o Xtream não trouxe
-  // (desmonta as cópias de servidor p/ reunir com Xtream;
-  // addAll filtra a outra versão)
-  addAll([
+  // episódios M3U do catálogo do mesmo áudio completam
+  collected.addAll([
     for (final e in catalog?.episodesBySeries[titleKey] ?? const <Item>[])
-      ...e.allVersions,
+      if (e.audioLabel == it.audioLabel) ...e.allVersions,
   ]);
-  for (final g in epVersions.values) {
-    final multiSource =
-        g.map((e) => e.sourceId).where((x) => x.isNotEmpty).toSet().length > 1;
-    if (multiSource) {
-      merged.add(_groupVersions(g));
-    } else {
-      merged.addAll(g);
-    }
-  }
+  final merged = dedupeEpisodes(collected, it);
   if (merged.isEmpty && primaryError != null) throw primaryError!;
-  merged.sort(
-    (a, b) => a.season != b.season
-        ? a.season.compareTo(b.season)
-        : a.episode.compareTo(b.episode),
-  );
   return merged;
 }
 
@@ -3540,6 +3509,73 @@ String sourceNameOf(Item it) {
   return it.sourceId.startsWith('remote_') ? 'Lista do painel' : 'Outra lista';
 }
 
+const _audioUnknown = 'Áudio não informado';
+
+/// Uma linha por episódio, como vêm da série aberta: mesmo
+/// temporada x episódio repetido (outra categoria/lista) vira
+/// uma linha só, com as cópias como servidores (variants).
+/// Sem inventar selo: episódio mostra o áudio que a lista
+/// marca nele ou na entrada da série (grupo), como antes.
+List<Item> dedupeEpisodes(List<Item> eps, Item opened) {
+  final byEp = <String, List<Item>>{};
+  final orderKeys = <String>[];
+  for (final e in [for (final x in eps) ...x.allVersions]) {
+    final k = e.episode > 0 ? '${e.season}x${e.episode}' : 'k|${e.key}';
+    if (!byEp.containsKey(k)) orderKeys.add(k);
+    (byEp[k] ??= []).add(e);
+  }
+  final out = <Item>[];
+  for (final k in orderKeys) {
+    final copies = [...byEp[k]!]..sort((a, b) {
+        // mesma lista da série aberta primeiro
+        final ra = a.sourceId == opened.sourceId ? 0 : 1;
+        final rb = b.sourceId == opened.sourceId ? 0 : 1;
+        return ra.compareTo(rb);
+      });
+    final seenKeys = <String>{};
+    final variants = [
+      for (final e in copies)
+        if (seenKeys.add(e.key)) e,
+    ];
+    out.add(variants.length > 1
+        ? _groupVersions(variants)
+        : variants.first.withVariants(const []));
+  }
+  out.sort((a, b) => a.season != b.season
+      ? a.season.compareTo(b.season)
+      : a.episode.compareTo(b.episode));
+  return out;
+}
+
+/// Favoritos sem duplicar título+versão. Favorito novo é por
+/// versão exata; favorito antigo (só o título, sem versão)
+/// mostra UM card — preferindo a dublada — em vez do fantasma
+/// duplicado (um com selo, um sem) da foto do Fábio.
+List<Item> favoriteItemsFrom(List<Item> pool, Set<String> favs) {
+  bool exactKnown(Item i) =>
+      (i.versionId != i.contentId && favs.contains(i.versionId)) ||
+      favs.contains(i.key);
+  final legacyRep = <String, Item>{};
+  int pref(Item i) => switch (i.audioLabel) {
+        'Dublado' => 0,
+        'Dual Áudio' => 1,
+        _audioUnknown => 2,
+        _ => 3,
+      };
+  for (final i in pool) {
+    if (!favs.contains(i.contentId) || exactKnown(i)) continue;
+    final cur = legacyRep[i.contentId];
+    if (cur == null || pref(i) < pref(cur)) legacyRep[i.contentId] = i;
+  }
+  final seen = <String>{};
+  return [
+    for (final i in pool)
+      if ((exactKnown(i) || identical(legacyRep[i.contentId], i)) &&
+          seen.add(i.versionId))
+        i,
+  ];
+}
+
 Catalog buildCatalog(List<Item> items) {
   final liveRaw = <Item>[], moviesRaw = <Item>[], seriesRaw = <Item>[];
   final byKey = <String, Item>{};
@@ -3588,127 +3624,72 @@ Catalog buildCatalog(List<Item> items) {
       live.add(best);
     }
   }
-  // Filmes: dublado/legendado/dual do mesmo título+ano são
-  // cards SEPARADOS (sem troca de versão). Só o mesmo filme,
-  // mesmo áudio, vindo de outra lista vira um card com
-  // servidores. Título diferente não mistura.
+  // Filmes como a lista traz (como era antes da bagunça de
+  // agrupamento): cada stream é um card — dublado e legendado
+  // separados do jeito que a lista cadastrou. Mesmo stream em
+  // outra categoria é um card presente nas duas; mesmo
+  // título e mesmo áudio em OUTRA lista vira servidor.
   final movies = <Item>[];
-  final movieGroups = <String, List<Item>>{};
-  final movieOrder = <String>[];
-  // Agrupa por título sem ano e separa só quando os dois lados
-  // informam anos diferentes: "Filme (2024) Dublado" e "Filme
-  // Legendado" são o mesmo título; remake de outro ano, não.
-  String movieTitleKey(Item i) {
-    final base = seriesKey(i.name);
-    final year = _yearAnyRe.firstMatch(i.name)?.group(0) ?? '';
-    if (year.isEmpty) return base;
-    return base
-        .replaceAll(RegExp('\\b$year\\b'), ' ')
-        .replaceAll(_spaceRe, ' ')
-        .trim();
-  }
-
-  for (final i in moviesRaw) {
-    final k = movieTitleKey(i);
-    if (!movieGroups.containsKey(k)) movieOrder.add(k);
-    (movieGroups[k] ??= []).add(i);
-  }
-  for (final k in movieOrder) {
-    final all = movieGroups[k]!;
-    final years = <String>{
-      for (final e in all)
-        if ((_yearAnyRe.firstMatch(e.name)?.group(0) ?? '').isNotEmpty)
-          _yearAnyRe.firstMatch(e.name)!.group(0)!,
-    };
-    final subgroups = <List<Item>>[
-      if (years.length <= 1)
-        all
-      else ...[
-        for (final y in years)
-          [
-            for (final e in all)
-              if ((_yearAnyRe.firstMatch(e.name)?.group(0) ?? '') == y) e,
-          ],
-        [
-          for (final e in all)
-            if ((_yearAnyRe.firstMatch(e.name)?.group(0) ?? '').isEmpty) e,
-        ],
-      ],
-    ];
-    for (final g in subgroups) {
-      if (g.isEmpty) continue;
-      // separa por versão: dublado num card, legendado noutro,
-      // dual noutro; dentro da mesma versão, outra lista vira
-      // servidor do mesmo card
-      final byAudio = <String, List<Item>>{};
-      final audioOrder = <String>[];
-      for (final e in g) {
-        if (!byAudio.containsKey(e.audioLabel)) audioOrder.add(e.audioLabel);
-        (byAudio[e.audioLabel] ??= []).add(e);
+  {
+    final byStream = <String, Item>{};
+    final streamOrder = <String>[];
+    for (final i in moviesRaw) {
+      final cur = byStream[i.key];
+      if (cur == null) {
+        byStream[i.key] = i;
+        streamOrder.add(i.key);
+      } else if (cur.group != i.group &&
+          !cur.allVersions.any((v) => v.group == i.group)) {
+        byStream[i.key] = cur.withVariants([...cur.allVersions, i]);
       }
-      for (final audio in audioOrder) {
-        final same = byAudio[audio]!;
-        final flat = [for (final e in same) ...e.allVersions];
-        final multiSource = flat
-                .map((e) => e.sourceId)
-                .where((s) => s.isNotEmpty)
-                .toSet()
-                .length >
-            1;
-        if (multiSource) {
-          movies.add(_groupVersions(flat));
-        } else {
-          // mesmo stream em duas categorias (ex.: Dublados e
-          // Netflix): um card só, presente nas duas categorias
-          // via variantes; título/áudio diferentes nunca colapsam
-          final byCard = <String, Item>{};
-          final cardOrder = <String>[];
-          for (final e in same) {
-            final cur = byCard[e.key];
-            if (cur == null) {
-              byCard[e.key] = e;
-              cardOrder.add(e.key);
-            } else if (cur.group != e.group &&
-                !cur.allVersions.any((v) => v.group == e.group)) {
-              byCard[e.key] = cur.withVariants([...cur.allVersions, e]);
-            }
-          }
-          movies.addAll([for (final k in cardOrder) byCard[k]!]);
-        }
+    }
+    final cards = [for (final k in streamOrder) byStream[k]!];
+    final byTitleAudio = <String, List<Item>>{};
+    for (final i in cards) {
+      (byTitleAudio['${seriesKey(i.name)}|${i.audioLabel}'] ??= []).add(i);
+    }
+    final grouped = <String>{};
+    for (final i in cards) {
+      final g = byTitleAudio['${seriesKey(i.name)}|${i.audioLabel}']!;
+      final sources =
+          g.map((e) => e.sourceId).where((x) => x.isNotEmpty).toSet();
+      // servidor só quando é um card por lista; na mesma lista,
+      // cada entrada continua seu card
+      final onePerSource = g.length == sources.length && sources.length > 1;
+      if (!onePerSource) {
+        movies.add(i);
+      } else if (grouped.add('${seriesKey(i.name)}|${i.audioLabel}')) {
+        movies.add(_groupVersions([
+          for (final e in g) ...e.allVersions,
+        ]));
       }
     }
   }
-  // Séries: card único por série E por versão (dedupeSeries);
-  // dublado e legendado são cards separados. Só a mesma série,
-  // mesma versão, vinda de outra lista vira um card com
-  // servidores.
+  // Séries como a lista traz: cada entrada é um card (ver
+  // dedupeSeries). Mesmo título e mesmo áudio em OUTRA lista
+  // vira servidor; na mesma lista nada é agrupado por título.
   final seriesCards = dedupeSeries(seriesRaw);
   final series = <Item>[];
-  final seriesGroups = <String, List<Item>>{};
-  final seriesOrder = <String>[];
-  String seriesGroupKey(Item i) {
-    final title = seriesKey(i.series.isNotEmpty ? i.series : i.name);
-    final year = _yearAnyRe.firstMatch(i.name)?.group(0) ?? '';
-    return '$title|$year|${i.audioLabel}';
-  }
-
-  for (final i in seriesCards) {
-    final k = seriesGroupKey(i);
-    if (!seriesGroups.containsKey(k)) seriesOrder.add(k);
-    (seriesGroups[k] ??= []).add(i);
-  }
-  for (final k in seriesOrder) {
-    final g = seriesGroups[k]!;
-    final multiSource =
-        g.map((e) => e.sourceId).where((s) => s.isNotEmpty).toSet().length > 1;
-    if (g.length == 1 || !multiSource) {
-      final seenCards = <String>{};
-      series.addAll([
-        for (final e in g)
-          if (seenCards.add(e.cardKey)) e,
-      ]);
-    } else {
-      series.add(_groupVersions(g));
+  {
+    final byTitleAudio = <String, List<Item>>{};
+    for (final i in seriesCards) {
+      final k =
+          '${seriesKey(i.series.isNotEmpty ? i.series : i.name)}|${i.audioLabel}';
+      (byTitleAudio[k] ??= []).add(i);
+    }
+    final grouped = <String>{};
+    for (final i in seriesCards) {
+      final k =
+          '${seriesKey(i.series.isNotEmpty ? i.series : i.name)}|${i.audioLabel}';
+      final g = byTitleAudio[k]!;
+      final sources =
+          g.map((e) => e.sourceId).where((x) => x.isNotEmpty).toSet();
+      final onePerSource = g.length == sources.length && sources.length > 1;
+      if (!onePerSource) {
+        series.add(i);
+      } else if (grouped.add(k)) {
+        series.add(_groupVersions([for (final e in g) ...e.allVersions]));
+      }
     }
   }
   // identidade estável aponta p/ um card do título (leitura
@@ -3765,14 +3746,9 @@ Catalog buildCatalog(List<Item> items) {
   epGroups.forEach((k, byEp) {
     final list = episodesBySeries[k] ??= [];
     for (final g in byEp.values) {
-      final multiSource =
-          g.map((e) => e.sourceId).where((x) => x.isNotEmpty).toSet().length >
-              1;
-      if (multiSource) {
-        list.add(_groupVersions(g));
-      } else {
-        list.addAll(g);
-      }
+      // uma linha por episódio+áudio: cópia de outra lista ou
+      // categoria vira servidor, não duplicata
+      list.add(_groupVersions(g));
     }
   });
   for (final list in episodesBySeries.values) {
@@ -4966,7 +4942,32 @@ class AppState {
   /// grava só na versão tocada e o legado daquele episódio sai.
   static bool isWatched(Item it) =>
       it.kind == Kind.series &&
-      (watched.contains(it.versionId) || watched.contains(it.contentId));
+      (watched.contains(it.versionId) ||
+          (watched.contains(it.contentId) && _legacyVersionApplies(it)));
+
+  /// Registro antigo sem versão (progresso/assistido de quando
+  /// dublado e legendado se misturavam) vale p/ UMA versão só:
+  /// a dublada quando existe, senão a sem marcador, senão a
+  /// legendada. Nunca aparece nas duas ao mesmo tempo.
+  static bool _legacyVersionApplies(Item it) {
+    if (it.audioLabel == 'Dublado' || it.audioLabel == 'Dual Áudio') {
+      return true;
+    }
+    final cat = catalog;
+    if (cat == null) return it.audioLabel == _audioUnknown;
+    final titleKey = seriesKey(it.series.isNotEmpty ? it.series : it.name);
+    final candidates = <Item>[
+      ...(cat.episodesBySeries[titleKey] ?? const <Item>[]),
+      ...(cat.byTitle[titleKey] ?? const <Item>[]),
+    ];
+    final hasDubbed = candidates.any((e) =>
+        e.contentId == it.contentId &&
+        (e.audioLabel == 'Dublado' || e.audioLabel == 'Dual Áudio'));
+    if (hasDubbed) return false;
+    if (it.audioLabel == _audioUnknown) return true;
+    return !candidates.any(
+        (e) => e.contentId == it.contentId && e.audioLabel == _audioUnknown);
+  }
 
   /// Marca/desmarca episódio como assistido (salvo por perfil).
   /// Marcar limpa o progresso: sai do Continuar e o próximo episódio
@@ -5082,7 +5083,7 @@ class AppState {
           // antes da hora).
           for (final k in [
             _stableKey(it),
-            _legacyStableKey(it),
+            if (_legacyVersionApplies(it)) _legacyStableKey(it),
             _legacyKey(it),
           ]) {
             final ms = prefs.getInt('progms2_${pid}_$k');
@@ -8192,11 +8193,16 @@ class _PlayerPageState extends State<PlayerPage> {
 
   List<Item> _buildEpisodes() {
     if (item.kind != Kind.series) return const [];
-    if (widget.episodes.isNotEmpty) return _sortedEps(widget.episodes);
+    if (widget.episodes.isNotEmpty) {
+      return dedupeEpisodes(widget.episodes, item);
+    }
     final key = seriesKey(item.series.isNotEmpty ? item.series : item.name);
-    final eps = AppState.catalog?.episodesBySeries[key] ?? const <Item>[];
-    if (eps.isNotEmpty) return _sortedEps(eps);
-    return _sortedEps([item, ...widget.queue]);
+    final eps = [
+      for (final e in AppState.catalog?.episodesBySeries[key] ?? const <Item>[])
+        if (e.audioLabel == item.audioLabel) e,
+    ];
+    if (eps.isNotEmpty) return dedupeEpisodes(eps, item);
+    return dedupeEpisodes([item, ...widget.queue], item);
   }
 
   int get _epIndex {
@@ -8982,9 +8988,7 @@ class _PlayerPageState extends State<PlayerPage> {
     if (_episodesMergedTried && queue.isNotEmpty) return;
     _episodesLoading = true;
     try {
-      bool sameVersion(Item e) =>
-          item.audioLabel == 'Áudio não informado' ||
-          e.audioLabel == item.audioLabel;
+      bool sameVersion(Item e) => e.audioLabel == item.audioLabel;
       var eps = episodesAll.where(sameVersion).toList();
       if (eps.length <= 1) {
         final key = seriesKey(item.series.isNotEmpty ? item.series : item.name);
@@ -9001,14 +9005,8 @@ class _PlayerPageState extends State<PlayerPage> {
         if (merged.length >= eps.length && merged.isNotEmpty) eps = merged;
       }
       if (eps.length > 1 && mounted && !_closing) {
-        final seen = <String>{};
-        final clean = eps
-            .where((e) =>
-                e.episode == 0 ||
-                seen.add('${e.season}x${e.episode}|${e.audioLabel}'))
-            .toList();
         setState(() {
-          episodesAll = _sortedEps(clean);
+          episodesAll = dedupeEpisodes(eps, item);
           queue = _buildQueue();
         });
         _prefetchNext();
@@ -11374,16 +11372,9 @@ class _DetailPageState extends State<DetailPage> {
         // outras. Também soma episódios M3U do catálogo.
         episodes = await loadSeriesEpisodesMerged(it);
       }
-      // também limpa duplicatas vindas do Xtream
+      // uma linha por episódio, sem duplicar
       if (episodes.isNotEmpty) {
-        final seen = <String>{};
-        episodes = episodes
-            .where(
-              (e) =>
-                  e.episode == 0 ||
-                  seen.add('${e.season}x${e.episode}|${e.audioLabel}'),
-            )
-            .toList();
+        episodes = dedupeEpisodes(episodes, it);
       }
       // fila completa e ordenada: é ela que o player usa para pular
       // episódio e seguir para a próxima temporada
@@ -11683,8 +11674,7 @@ class _DetailPageState extends State<DetailPage> {
             ? '1 temporada'
             : '${seasonKeys.length} temporadas',
       if (_qualityLabel.isNotEmpty) _qualityLabel,
-      if (audioLabelOf(continueEp ?? it) != 'Áudio não informado')
-        audioLabelOf(continueEp ?? it),
+      if (audioLabelOf(it) != 'Áudio não informado') audioLabelOf(it),
       if (_serversLabel.isNotEmpty)
         'Servidores: $_serversLabel (troque no player)',
     ].join('   ');
@@ -12398,25 +12388,26 @@ class _DetailPageState extends State<DetailPage> {
 List<Item> dedupeSeries(List<Item> list) {
   final byKey = <String, Item>{};
   for (final i in list) {
-    // Temporada cadastrada como série separada no painel vira um
-    // card só (mesmo título/áudio/ano); sem marcador de temporada,
-    // cada series_id continua seu card (não mistura homônimas).
-    // Mesmo series_id em categoria dublada e legendada são DOIS
-    // cards (antes a chave era só o id e um sumia); sem marcador
-    // de áudio, categorias diferentes também não colapsam.
+    // Como era antes: cada entrada da lista é um card —
+    // dublado e legendado separados do jeito que a lista
+    // cadastrou, sem deduplicar por título. Só junta a MESMA
+    // entrada repetida em outra categoria (mesmo series_id,
+    // presente nas duas) e temporadas cadastradas como
+    // entradas separadas do mesmo título e áudio.
     final k = i.xtreamSeriesId.isNotEmpty
         ? (seasonMarkerOf(i) != null
-            ? 'xt|${seriesKey(i.series.isNotEmpty ? i.series : i.name)}'
-                '|${i.audioLabel}|${_yearAnyRe.firstMatch(i.name)?.group(0) ?? ''}'
-            : 'x${i.xtreamSeriesId}|${i.audioLabel}')
-        : '${seriesKey(i.series.isNotEmpty ? i.series : i.name)}|${i.audioLabel}'
-            '${i.audioLabel == 'Áudio não informado' ? '|${seriesKey(i.group)}' : ''}';
+            ? 'xt|${i.sourceId}|'
+                '${seriesKey(i.series.isNotEmpty ? i.series : i.name)}'
+                '|${i.audioLabel}'
+            : 'x|${i.sourceId}|${i.xtreamSeriesId}')
+        : (i.url.isNotEmpty
+            ? 'u|${i.url}'
+            : 'm|${seriesKey(i.series.isNotEmpty ? i.series : i.name)}'
+                '|${i.audioLabel}|${seriesKey(i.group)}');
     final cur = byKey[k];
     if (cur == null) {
       byKey[k] = i;
     } else {
-      // Um card por série, mas a capa boa de qualquer episódio/lista
-      // fica: trocar só pelo id Xtream descartava logo válido.
       final curBad = isBadArtworkUrl(cur.logo, backdrop: false);
       final newBad = isBadArtworkUrl(i.logo, backdrop: false);
       final winner = (curBad && !newBad) ||
@@ -12426,13 +12417,11 @@ List<Item> dedupeSeries(List<Item> list) {
           ? i
           : cur;
       final donor = identical(winner, i) ? cur : i;
-      // mesmo series_id em outra categoria: card presente nas
-      // duas categorias via variantes (sem duplicar o card)
+      // mesma entrada em outra categoria: card presente nas
+      // duas categorias via variantes, sem duplicar o card
       final mergedVariants = <Item>[
         ...winner.allVersions,
-        if (winner.xtreamSeriesId.isNotEmpty &&
-            donor.xtreamSeriesId == winner.xtreamSeriesId &&
-            donor.group != winner.group &&
+        if (donor.group != winner.group &&
             !winner.allVersions.any((v) => v.group == donor.group))
           donor,
       ];
@@ -12450,8 +12439,6 @@ List<Item> dedupeSeries(List<Item> list) {
           );
     }
   }
-  // nome limpo calculado uma vez por série (antes rodava regex a cada
-  // comparação da ordenação — milhares de vezes com lista grande)
   final names = <Item, String>{
     for (final i in byKey.values)
       i: cleanSeriesName(i.series.isNotEmpty ? i.series : i.name).toLowerCase(),
@@ -12936,10 +12923,7 @@ List<Item> continueItemsFor(Kind kind) {
 List<Item> favoriteItemsFor(Kind kind) {
   final cat = AppState.catalog;
   if (cat == null) return const [];
-  return [
-    for (final it in cat.ofKind(kind))
-      if (AppState.isFav(it)) it,
-  ];
+  return favoriteItemsFrom(cat.ofKind(kind), AppState.favs);
 }
 
 /// Adicionados recentemente de um tipo: data real do Xtream
@@ -13207,12 +13191,7 @@ class _BrowsePageState extends State<BrowsePage> {
     if (_favList == null || _favVersion != AppState.catalogVersion) {
       _favVersion = AppState.catalogVersion;
       final favs = AppState.favs;
-      _favList = cat.searchPool
-          .where((i) =>
-              favs.contains(i.versionId) ||
-              favs.contains(i.contentId) ||
-              favs.contains(i.key))
-          .toList();
+      _favList = favoriteItemsFrom(cat.searchPool, favs);
     }
     return _favList!;
   }
