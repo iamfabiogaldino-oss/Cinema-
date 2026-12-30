@@ -13355,7 +13355,14 @@ class _SearchPageState extends State<SearchPage> {
   DateTime? _lastKeyArrowAt;
   int _keyCols = 6;
   final _queryNode = FocusNode();
-  final _firstResultNode = FocusNode();
+  // Resultados com matriz própria (antes era travessia geométrica:
+  // voltar dos resultados p/ o teclado/campo era imprevisível).
+  final _resultNodes = <int, FocusNode>{};
+  int _resultIdx = 0;
+  int _lastKeyIdx = 0;
+  DateTime? _lastResultArrowAt;
+  FocusNode _resultNode(int i) =>
+      _resultNodes.putIfAbsent(i, () => FocusNode());
 
   // OK no campo abre o teclado do aparelho (da p/ colar texto);
   // Pesquisar/Concluir fecha e joga o foco no primeiro resultado.
@@ -13393,7 +13400,7 @@ class _SearchPageState extends State<SearchPage> {
     Timer(const Duration(milliseconds: 550), () {
       if (!mounted) return;
       if (results.isNotEmpty) {
-        _firstResultNode.requestFocus();
+        _resultNode(0).requestFocus();
       } else {
         _queryNode.requestFocus();
       }
@@ -13449,7 +13456,7 @@ class _SearchPageState extends State<SearchPage> {
         // Borda direita: destino explícito (1º resultado), nunca a
         // travessia automática do Flutter, que pulava p/ onde
         // queria. Sem resultados, fica na tecla.
-        if (results.isNotEmpty) _firstResultNode.requestFocus();
+        if (results.isNotEmpty) _resultNode(0).requestFocus();
         return KeyEventResult.handled;
       }
       target = idx + 1;
@@ -13486,6 +13493,68 @@ class _SearchPageState extends State<SearchPage> {
     if (target == null || target == idx) return KeyEventResult.handled;
     _keyNodes[target].requestFocus();
     return KeyEventResult.handled;
+  }
+
+  // Setas nos resultados: um toque = um card (repeat com respiro),
+  // esquerda na 1ª coluna volta à última tecla do teclado, cima
+  // na 1ª fileira volta ao campo. Nunca travessia geométrica.
+  KeyEventResult _handleResultArrow(KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final k = event.logicalKey;
+    final isArrow = k == LogicalKeyboardKey.arrowUp ||
+        k == LogicalKeyboardKey.arrowDown ||
+        k == LogicalKeyboardKey.arrowLeft ||
+        k == LogicalKeyboardKey.arrowRight;
+    if (!isArrow || results.isEmpty) return KeyEventResult.ignored;
+    final now = DateTime.now();
+    if (event is KeyRepeatEvent &&
+        _lastResultArrowAt != null &&
+        now.difference(_lastResultArrowAt!) <
+            const Duration(milliseconds: 55)) {
+      return KeyEventResult.handled;
+    }
+    _lastResultArrowAt = now;
+    final w = MediaQuery.of(context).size.width;
+    final gridW = w - (w < 900 ? 280 : 330) - 24 - tvSafeX;
+    final cols = max(1, (gridW / 150).ceil());
+    final len = min(results.length, 120);
+    final i = _resultIdx.clamp(0, len - 1);
+    final col = i % cols;
+    final row = i ~/ cols;
+    if (k == LogicalKeyboardKey.arrowLeft) {
+      if (col == 0) {
+        _keyNodes[_lastKeyIdx].requestFocus();
+      } else {
+        _resultNode(i - 1).requestFocus();
+      }
+    } else if (k == LogicalKeyboardKey.arrowRight) {
+      if (col < cols - 1 && i + 1 < len) _resultNode(i + 1).requestFocus();
+    } else if (k == LogicalKeyboardKey.arrowUp) {
+      if (row == 0) {
+        _queryNode.requestFocus();
+      } else {
+        _resultNode(i - cols).requestFocus();
+      }
+    } else if (row < (len - 1) ~/ cols) {
+      _resultNode(min(i + cols, len - 1)).requestFocus();
+    }
+    return KeyEventResult.handled;
+  }
+
+  // Campo de busca: baixo desce à última tecla, direita vai ao
+  // primeiro resultado (explícito, sem travessia geométrica).
+  KeyEventResult _handleQueryArrow(KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+      _keyNodes[_lastKeyIdx].requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.arrowRight &&
+        results.isNotEmpty) {
+      _resultNode(0).requestFocus();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   void _revealKey(BuildContext ctx) {
@@ -13525,7 +13594,9 @@ class _SearchPageState extends State<SearchPage> {
     }
     _keyScroll.dispose();
     _queryNode.dispose();
-    _firstResultNode.dispose();
+    for (final n in _resultNodes.values) {
+      n.dispose();
+    }
     super.dispose();
   }
 
@@ -13613,37 +13684,41 @@ class _SearchPageState extends State<SearchPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          FocusBox(
-                            focusNode: _queryNode,
-                            onFocus: () => TvNav.report(
-                                screen: 'search',
-                                zone: 'campo',
-                                column: 0,
-                                element: 'Buscar'),
-                            onTap: _openDeviceKeyboard,
-                            child: Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 12,
+                          Focus(
+                            canRequestFocus: false,
+                            onKeyEvent: (_, event) => _handleQueryArrow(event),
+                            child: FocusBox(
+                              focusNode: _queryNode,
+                              onFocus: () => TvNav.report(
+                                  screen: 'search',
+                                  zone: 'campo',
+                                  column: 0,
+                                  element: 'Buscar'),
+                              onTap: _openDeviceKeyboard,
+                              child: Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 12,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: panel,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Row(children: [
+                                  const Icon(Icons.search, size: 20),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                      child: Text(
+                                    query.isEmpty
+                                        ? 'OK: teclado do aparelho'
+                                        : query,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 20),
+                                  )),
+                                ]),
                               ),
-                              decoration: BoxDecoration(
-                                color: panel,
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Row(children: [
-                                const Icon(Icons.search, size: 20),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                    child: Text(
-                                  query.isEmpty
-                                      ? 'OK: teclado do aparelho'
-                                      : query,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontSize: 20),
-                                )),
-                              ]),
                             ),
                           ),
                           const SizedBox(height: 8),
@@ -13691,6 +13766,7 @@ class _SearchPageState extends State<SearchPage> {
                                           ),
                                           onFocusChange: (v) {
                                             if (v) {
+                                              _lastKeyIdx = i;
                                               TvNav.report(
                                                   screen: 'search',
                                                   zone: 'teclado',
@@ -13772,33 +13848,40 @@ class _SearchPageState extends State<SearchPage> {
                   Expanded(
                     child: results.isEmpty
                         ? const Center(child: Text('Nenhum resultado'))
-                        : GridView.builder(
-                            cacheExtent: 70,
-                            padding: const EdgeInsets.fromLTRB(
-                              24,
-                              16,
-                              tvSafeX,
-                              24,
-                            ),
-                            gridDelegate:
-                                const SliverGridDelegateWithMaxCrossAxisExtent(
-                              maxCrossAxisExtent: 150,
-                              childAspectRatio: 0.66,
-                              crossAxisSpacing: 0,
-                              mainAxisSpacing: 0,
-                            ),
-                            itemCount: min(results.length, 120),
-                            itemBuilder: (_, i) => Poster(
-                              key: ValueKey('busca-${results[i].key}'),
-                              item: results[i],
-                              width: posterCardWidth,
-                              focusNode: i == 0 ? _firstResultNode : null,
-                              onFocus: () => TvNav.report(
-                                  screen: 'search',
-                                  zone: 'resultados',
-                                  column: i,
-                                  element: results[i].name),
-                              onTap: () => openItem(context, results[i]),
+                        : Focus(
+                            canRequestFocus: false,
+                            onKeyEvent: (_, event) => _handleResultArrow(event),
+                            child: GridView.builder(
+                              cacheExtent: 70,
+                              padding: const EdgeInsets.fromLTRB(
+                                24,
+                                16,
+                                tvSafeX,
+                                24,
+                              ),
+                              gridDelegate:
+                                  const SliverGridDelegateWithMaxCrossAxisExtent(
+                                maxCrossAxisExtent: 150,
+                                childAspectRatio: 0.66,
+                                crossAxisSpacing: 0,
+                                mainAxisSpacing: 0,
+                              ),
+                              itemCount: min(results.length, 120),
+                              itemBuilder: (_, i) => Poster(
+                                key: ValueKey('busca-${results[i].key}'),
+                                item: results[i],
+                                width: posterCardWidth,
+                                focusNode: _resultNode(i),
+                                onFocus: () {
+                                  _resultIdx = i;
+                                  TvNav.report(
+                                      screen: 'search',
+                                      zone: 'resultados',
+                                      column: i,
+                                      element: results[i].name);
+                                },
+                                onTap: () => openItem(context, results[i]),
+                              ),
                             ),
                           ),
                   ),
@@ -14381,11 +14464,6 @@ List<Item> _crossTmdbTrending(
   return (ts: 0, entries: empty);
 }
 
-void _clearTmdbTrendingCache() {
-  prefs.remove('tmdb_trending_v1');
-  prefs.remove('tmdb_trending_v2');
-}
-
 /// Fallback só com popularidade TMDB já resolvida em cache, do
 /// mesmo tipo; nunca ranking inventado só pela lista. Pool curto e
 /// pré-calculado (trending/recentes + início de filmes/séries),
@@ -14717,7 +14795,9 @@ class _HomePageState extends State<HomePage> {
   // 4 Buscar, 5 Minha lista, 6 Perfil, 7 Configurações.
   final _topNodes = [for (var i = 0; i < 8; i++) FocusNode()];
   final _heroNodes = [for (var i = 0; i < 2; i++) FocusNode()];
-  final _chipNodes = <int, FocusNode>{};
+  // Nó do chip pela categoria (não pelo índice): update de
+  // catálogo reordena chips sem trocar o foco de dono.
+  final _chipNodes = <String, FocusNode>{};
   final _chipScroll = ScrollController();
   List<Item> _featuredItems = const [];
   List<(String, IconData, int)> _chips = const []; // rótulo, ícone, fileira
@@ -14740,6 +14820,11 @@ class _HomePageState extends State<HomePage> {
   DateTime? _lastArrowAt;
   List<_HomeRow> _homeRows = const [];
   String _lastRowTitle = '';
+  // Item focado na fileira (chave, sem URL na tela): update de
+  // catálogo que insere/remove o Continuar remapa a matriz
+  // pela fileira/item, não pelo número da zona.
+  String _focusedItemKey = '';
+  String _focusedChipLabel = '';
   String _originRowId = '';
   String _originItemKey = '';
   // Posição salva antes de abrir título/detalhes/player (pedido
@@ -14772,7 +14857,10 @@ class _HomePageState extends State<HomePage> {
   Timer? _delayedRefreshTimer;
   Timer? _delayedWorkTimer;
 
-  FocusNode _chipNode(int i) => _chipNodes.putIfAbsent(i, FocusNode.new);
+  FocusNode _chipNode(int i) {
+    final label = i >= 0 && i < _chips.length ? _chips[i].$1 : 'chip-$i';
+    return _chipNodes.putIfAbsent(label, FocusNode.new);
+  }
 
   // Altura exata do cabeçalho (destaques + chips), p/ a conta da
   // rolagem vertical não depender de medição.
@@ -14881,8 +14969,45 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
-  FocusNode _cardNode(String title, int i) =>
-      _cardNodes.putIfAbsent('$title#$i', FocusNode.new);
+  // Nó ESTÁVEL por fileira+item (não por índice): catálogo que
+  // reordena o Continuar mantém o mesmo nó no mesmo card, em
+  // vez de o foco pousar no item que ocupou o índice antigo.
+  // Duplicado exato na mesma fileira ganha sufixo de ocorrência
+  // (dois cards nunca dividem o mesmo nó).
+  String _cardNodeKey(String rowId, int col) {
+    final row = _homeRows.where((r) => r.id == rowId).firstOrNull;
+    if (row == null) return '$rowId|$col';
+    final shown = min(row.items.length, 18);
+    if (col >= shown) return '$rowId|ver-tudo';
+    final item = row.items[col];
+    final occ = row.items.take(col).where((e) => e.key == item.key).length;
+    return '$rowId|${item.key}|$occ';
+  }
+
+  FocusNode _cardNode(String rowId, int col) =>
+      _cardNodes.putIfAbsent(_cardNodeKey(rowId, col), FocusNode.new);
+
+  // Update de catálogo não acumula nós de cards que saíram:
+  // descarta só nó solto da árvore, sem foco e sem destino
+  // pendente da matriz.
+  void _pruneCardNodes() {
+    final valid = <String>{
+      for (final r in _homeRows)
+        for (var c = 0; c < r.cols; c++) _cardNodeKey(r.id, c),
+    };
+    final dead = [
+      for (final e in _cardNodes.entries)
+        if (!valid.contains(e.key) &&
+            e.value.context == null &&
+            !e.value.hasFocus &&
+            e.value != _pendingNode)
+          e.key,
+    ];
+    for (final k in dead) {
+      _cardNodes.remove(k)?.dispose();
+    }
+  }
+
   ScrollController _rowScroll(String title) =>
       _rowScrolls.putIfAbsent(title, ScrollController.new);
 
@@ -14974,7 +15099,8 @@ class _HomePageState extends State<HomePage> {
     if (left + step > target + viewW - 34) {
       target = left + step - viewW + 34;
     }
-    rc.jumpTo(target.clamp(0, rc.position.maxScrollExtent));
+    final clamped = target.clamp(0.0, rc.position.maxScrollExtent);
+    if ((clamped - rc.offset).abs() > 0.5) rc.jumpTo(clamped);
   }
 
   void _focusTop(int i) {
@@ -15035,6 +15161,7 @@ class _HomePageState extends State<HomePage> {
     }
     _zone = 2;
     _chipIdx = i.clamp(0, _chips.length - 1);
+    _focusedChipLabel = _chips[_chipIdx].$1;
     TvNav.report(
         screen: 'home',
         zone: 'categorias',
@@ -15051,7 +15178,10 @@ class _HomePageState extends State<HomePage> {
       var target = _chipScroll.offset;
       if (left < target + 34) target = left - 34;
       if (left + w > target + viewW - 34) target = left + w - viewW + 34;
-      _chipScroll.jumpTo(target.clamp(0, _chipScroll.position.maxScrollExtent));
+      final clamped = target.clamp(0.0, _chipScroll.position.maxScrollExtent);
+      if ((clamped - _chipScroll.offset).abs() > 0.5) {
+        _chipScroll.jumpTo(clamped);
+      }
     }
     final token = ++_focusToken;
     _pendingNode = _chipNode(_chipIdx);
@@ -15318,17 +15448,30 @@ class _HomePageState extends State<HomePage> {
           _focusTop(_topIdx);
         }
       } else {
-        // Coluna lembrada da fileira de destino (sem salto p/
-        // coluna antiga de outra fileira).
-        _focusRow(
-            rowIdx - 1, _rowRemembered[_homeRows[rowIdx - 1].id] ?? _colIdx);
+        _focusRow(rowIdx - 1, _verticalDestCol(rowIdx, rowIdx - 1));
       }
     }
     if (down && rowIdx < _homeRows.length - 1) {
-      _focusRow(
-          rowIdx + 1, _rowRemembered[_homeRows[rowIdx + 1].id] ?? _colIdx);
+      _focusRow(rowIdx + 1, _verticalDestCol(rowIdx, rowIdx + 1));
     }
     return KeyEventResult.handled;
+  }
+
+  // Coluna de destino ao trocar de fileira: a lembrada daquela
+  // fileira; sem lembrança, o card mais próximo em X do atual.
+  // Herdar o ÍNDICE era o salto do Continuar: subir de um
+  // pôster na coluna 10 pousava no último card horizontal (ou
+  // rolava a faixa inteira), parecendo pular p/ outro lado.
+  int _verticalDestCol(int fromIdx, int toIdx) {
+    final remembered = _rowRemembered[_homeRows[toIdx].id];
+    if (remembered != null) return remembered;
+    final from = _homeRows[fromIdx];
+    final to = _homeRows[toIdx];
+    final centerX =
+        tvSafeX + _colIdx * _stepFor(from.id) + _widthFor(from.id) / 2;
+    final col =
+        ((centerX - tvSafeX - _widthFor(to.id) / 2) / _stepFor(to.id)).round();
+    return col.clamp(0, to.cols - 1);
   }
 
   void _focusRow(int rowIdx, [int? col]) {
@@ -15343,6 +15486,7 @@ class _HomePageState extends State<HomePage> {
     _colIdx = c;
     _lastRowTitle = title;
     _rowRemembered[title] = c;
+    _focusedItemKey = c < list.length ? list[c].key : '';
     TvNav.report(
         screen: 'home',
         zone: rowData.title,
@@ -15623,6 +15767,7 @@ class _HomePageState extends State<HomePage> {
     _colIdx = i;
     _lastRowTitle = rowId;
     _rowRemembered[rowId] = i;
+    if (i < list.length) _focusedItemKey = list[i].key;
     // Destaques são ESTÁTICOS: navegar nas fileiras não troca
     // imagem grande nem redesenha banner a cada card (na v118
     // isso decodificava backdrop 768x432 + sinopse a cada pausa
@@ -15655,6 +15800,7 @@ class _HomePageState extends State<HomePage> {
     const horizontal = false;
     final total = r.total > 0 ? r.total : (r.fixedItems?.length ?? 0);
     return Padding(
+      key: ValueKey('${r.id}-ver-tudo'),
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
       child: FocusBox(
         scaleOnFocus: true,
@@ -15711,6 +15857,15 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  // Grupo de travessia por seção (pedido dele): organiza a
+  // ordem de leitura p/ Tab/leitor de tela. As SETAS continuam
+  // consumidas pela matriz única (_consumeHomeArrows), então a
+  // travessia geométrica não anda junto nem compete com ela.
+  Widget _section(Widget child) => FocusTraversalGroup(
+        policy: ReadingOrderTraversalPolicy(),
+        child: child,
+      );
+
   Widget row(_HomeRow r, int rowIdx) {
     final title = r.id;
     final list = r.items;
@@ -15721,11 +15876,23 @@ class _HomePageState extends State<HomePage> {
     final live = r.kind == Kind.live;
     if (list.isEmpty) return const SizedBox.shrink();
     final shown = min(list.length, 18);
+    // Chave do card = chave do item (ocorrência só p/ duplicado
+    // exato): reordenar a faixa não remonta o card focado nem
+    // troca o dono do foco. Índice na chave fazia isso.
+    final seenKeys = <String, int>{};
+    final cardKeys = <String>[
+      for (var i = 0; i < shown; i++)
+        () {
+          final occ = seenKeys[list[i].key] ?? 0;
+          seenKeys[list[i].key] = occ + 1;
+          return occ == 0 ? list[i].key : '${list[i].key}#$occ';
+        }(),
+    ];
     // Sem GlobalKey por fileira: na rolagem longa a lista preguiçosa
     // recicla a fileira e a mesma GlobalKey aparecia duas vezes no
     // mesmo frame — exceção de build, e a fileira virava a faixa
     // azul só com "Cinemax" (ErrorWidget) no meio da Home.
-    return RepaintBoundary(
+    return _section(RepaintBoundary(
       child: ColoredBox(
         color: opaqueBg,
         child: Column(
@@ -15768,7 +15935,11 @@ class _HomePageState extends State<HomePage> {
                 // dele): o foco ampliado não corta nas extremidades.
                 clipBehavior: Clip.none,
                 physics: const ClampingScrollPhysics(),
-                cacheExtent: 176,
+                // 700 (pedido dele): o 1º card e os vizinhos não
+                // desmontam ao entrar na faixa. Preço no Lite:
+                // ~5 cards extras por fileira visível, capa com
+                // decode pequeno e cache de imagem limitado.
+                cacheExtent: 700,
                 // Largura fixa por card: a extensão total da fileira
                 // é exata desde o primeiro frame, então rolar até o
                 // fim (inclusive "Ver tudo") nunca fica curto nem
@@ -15781,7 +15952,7 @@ class _HomePageState extends State<HomePage> {
                 itemBuilder: (_, i) => i >= shown
                     ? _seeAllCard(r, i, rowIdx)
                     : Poster(
-                        key: ValueKey('$title-$i-${list[i].key}'),
+                        key: ValueKey(cardKeys[i]),
                         item: list[i],
                         width: _widthFor(title),
                         horizontal: horizontal,
@@ -15803,7 +15974,7 @@ class _HomePageState extends State<HomePage> {
           ],
         ),
       ),
-    );
+    ));
   }
 
   // Seção vazia (sem lista ou sem itens do tipo): o título continua
@@ -15865,13 +16036,6 @@ class _HomePageState extends State<HomePage> {
           context,
           MaterialPageRoute(builder: (_) => const ProfilesPage()),
         );
-    }
-  }
-
-  void _afterReturn() {
-    if (mounted) {
-      setState(() {});
-      _restoreFocus();
     }
   }
 
@@ -15944,7 +16108,7 @@ class _HomePageState extends State<HomePage> {
         );
     Color iconColor(bool f) => f ? onFocusAccent : fg;
     final profileName = AppState.profile?.name ?? '';
-    return RepaintBoundary(
+    return _section(RepaintBoundary(
       child: Container(
         height: 58,
         color: opaqueBg,
@@ -16033,7 +16197,7 @@ class _HomePageState extends State<HomePage> {
           ],
         ),
       ),
-    );
+    ));
   }
 
   // ---------- dois destaques estáticos ----------
@@ -16241,7 +16405,7 @@ class _HomePageState extends State<HomePage> {
         ),
       );
     }
-    return RepaintBoundary(
+    return _section(RepaintBoundary(
       child: Padding(
         // Respiro p/ escala+borda do destaque ficarem inteiras.
         padding: const EdgeInsets.fromLTRB(tvSafeX, 12, tvSafeX, 8),
@@ -16267,7 +16431,7 @@ class _HomePageState extends State<HomePage> {
           ],
         ),
       ),
-    );
+    ));
   }
 
   // ---------- chips de categorias ----------
@@ -16275,7 +16439,7 @@ class _HomePageState extends State<HomePage> {
   // único e previsível); seta só anda entre os chips.
   Widget _chipsRow() {
     if (_chips.isEmpty) return const SizedBox.shrink();
-    return RepaintBoundary(
+    return _section(RepaintBoundary(
       child: SizedBox(
         height: 54,
         child: ListView.builder(
@@ -16283,7 +16447,7 @@ class _HomePageState extends State<HomePage> {
           scrollDirection: Axis.horizontal,
           clipBehavior: Clip.none,
           physics: const ClampingScrollPhysics(),
-          cacheExtent: 140,
+          cacheExtent: 700,
           padding: const EdgeInsets.symmetric(horizontal: tvSafeX - 6),
           itemCount: _chips.length,
           itemBuilder: (_, i) {
@@ -16299,6 +16463,7 @@ class _HomePageState extends State<HomePage> {
                 onFocus: () {
                   _zone = 2;
                   _chipIdx = i;
+                  _focusedChipLabel = chip.$1;
                 },
                 onTap: () {
                   if (chip.$3 < 0 || chip.$3 >= _homeRows.length) return;
@@ -16339,7 +16504,7 @@ class _HomePageState extends State<HomePage> {
           },
         ),
       ),
-    );
+    ));
   }
 
   IconData _chipIcon(String label) {
@@ -16381,6 +16546,14 @@ class _HomePageState extends State<HomePage> {
       _chips = _chipsCache;
       _featuredItems = _featuredCache;
     } else {
+      // Posição da matriz ANTES do update: se o Continuar entrar
+      // ou sair, o número da zona muda de dono — sem remapear,
+      // a próxima seta pousava na fileira errada (salto p/
+      // baixo/outro lado ao sair do Continuar).
+      final oldZone = _zone;
+      final oldRowId = _lastRowTitle;
+      final oldItemKey = _focusedItemKey;
+      final oldChipLabel = _focusedChipLabel;
       _rowsCacheKey = rowsKey;
       final continueSeen = <String>{};
       final continueSeriesSeen = <String>{};
@@ -16556,6 +16729,43 @@ class _HomePageState extends State<HomePage> {
         _featuredCache = picked;
       }
       _featuredItems = _featuredCache;
+      // Remapeia a matriz p/ a MESMA fileira/item de antes do
+      // update (Continuar inserido acima desloca a zona junto).
+      if (_initialFocusDone && oldZone >= 3 && oldRowId.isNotEmpty) {
+        final idx = rows.indexWhere((r) => r.id == oldRowId);
+        if (idx >= 0) {
+          _zone = 3 + idx;
+          _lastRowTitle = oldRowId;
+          if (oldItemKey.isNotEmpty) {
+            final at = rows[idx].items.indexWhere((e) => e.key == oldItemKey);
+            if (at >= 0 && at < rows[idx].cols) _colIdx = at;
+          }
+          _colIdx = _colIdx.clamp(0, rows[idx].cols - 1);
+          _rowRemembered[oldRowId] = _colIdx;
+          _focusedItemKey = _colIdx < rows[idx].items.length
+              ? rows[idx].items[_colIdx].key
+              : '';
+        } else if (rows.isNotEmpty) {
+          // A fileira focada sumiu (Continuar esvaziou): fica na
+          // fileira que ocupou o lugar, sem descer além dela.
+          final idx = (oldZone - 3).clamp(0, rows.length - 1);
+          _zone = 3 + idx;
+          _lastRowTitle = rows[idx].id;
+          _colIdx = _colIdx.clamp(0, rows[idx].cols - 1);
+          _focusedItemKey = _colIdx < rows[idx].items.length
+              ? rows[idx].items[_colIdx].key
+              : '';
+        } else {
+          _zone = chips.isNotEmpty ? 2 : (_featuredItems.isNotEmpty ? 1 : 0);
+        }
+      } else if (_initialFocusDone && oldZone == 2 && chips.isNotEmpty) {
+        final idx = chips.indexWhere((c) => c.$1 == oldChipLabel);
+        if (idx >= 0) _chipIdx = idx;
+        _chipIdx = _chipIdx.clamp(0, chips.length - 1);
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _pruneCardNodes();
+      });
       _rowsCache = _homeRows;
       _chipsCache = _chips;
     }
@@ -19489,11 +19699,18 @@ Future<void> main() async {
               DirectionalFocusIntent(
             TraversalDirection.right,
           ),
-          SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
-          SingleActivator(LogicalKeyboardKey.gameButtonA): ActivateIntent(),
-          SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
-          SingleActivator(LogicalKeyboardKey.numpadEnter): ActivateIntent(),
-          SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+          // OK só no KeyDownEvent: segurar o botão não reativa
+          // card/botão/chip em loop (setas mantêm repeat p/ rolar)
+          SingleActivator(LogicalKeyboardKey.select, includeRepeats: false):
+              ActivateIntent(),
+          SingleActivator(LogicalKeyboardKey.gameButtonA,
+              includeRepeats: false): ActivateIntent(),
+          SingleActivator(LogicalKeyboardKey.enter, includeRepeats: false):
+              ActivateIntent(),
+          SingleActivator(LogicalKeyboardKey.numpadEnter,
+              includeRepeats: false): ActivateIntent(),
+          SingleActivator(LogicalKeyboardKey.space, includeRepeats: false):
+              ActivateIntent(),
         },
         debugShowCheckedModeBanner: false,
         // troca claro/escuro de uma vez, sem interpolar o tema:
@@ -19740,9 +19957,11 @@ Future<void> main() async {
             backgroundColor: panel,
             selectedColor: darkButton,
             checkmarkColor: Colors.white,
+            // borda do chip focado em focusAccent: branco fixo
+            // sumia no tema Claro (painel claro)
             side: WidgetStateBorderSide.resolveWith(
               (states) => states.contains(WidgetState.focused)
-                  ? const BorderSide(color: Colors.white, width: 4)
+                  ? BorderSide(color: focusAccent, width: 4)
                   : BorderSide.none,
             ),
           ),
