@@ -700,6 +700,12 @@ class Item {
   final int added; // unix (Xtream); 0 = lista não informa
   String get key => url.isNotEmpty ? url : 'series:$xtreamSeriesId';
 
+  /// Chave do CARD: dublado e legendado do mesmo título (até com
+  /// o mesmo series_id/stream em categorias diferentes) são
+  /// cards distintos — deduplicar só por [key] derrubava um dos
+  /// dois na busca/grade/fileiras.
+  String get cardKey => '$key|$audioLabel|$group';
+
   // Derivados memoizados: Item é imutável; antes contentId/título/
   // áudio/busca recalculavam dezenas de regex a cada card/build.
   late final String contentId = _computeContentId();
@@ -732,27 +738,46 @@ class Item {
   }
 
   String _computeAudioLabel() {
-    final t = ' $name $group $series '.toLowerCase();
-    bool has(List<String> ws) =>
-        ws.any((w) => RegExp('(^|[^a-zà-ÿ])$w([^a-zà-ÿ]|\$)').hasMatch(t));
-    final dual =
-        t.contains('dual áudio') || t.contains('dual audio') || has(['dual']);
-    final dub =
-        has(['dublado', 'dublada', 'dublados', 'dubladas', 'dub', 'nacional']);
-    final leg = has([
-      'legendado',
-      'legendada',
-      'legendados',
-      'legendadas',
-      'leg',
-      'subtitulado',
-      'subtitulada',
-      'original'
-    ]);
-    if (dual || (dub && leg)) return 'Dual Áudio';
-    if (dub) return 'Dublado';
-    if (leg) return 'Legendado';
-    return 'Áudio não informado';
+    // Nome manda, categoria completa: antes nome+categoria juntos
+    // viravam "Dual Áudio" quando a categoria citava os dois
+    // ("Séries Dubladas e Legendadas") ou estava trocada — dublado
+    // e legendado caíam no mesmo áudio e um card sumia no
+    // agrupamento. Marcador só de um lado no nome decide.
+    String? scan(String raw) {
+      final t = ' ${raw.toLowerCase()} ';
+      bool has(List<String> ws) =>
+          ws.any((w) => RegExp('(^|[^a-zà-ÿ])$w([^a-zà-ÿ]|\$)').hasMatch(t));
+      final dual =
+          t.contains('dual áudio') || t.contains('dual audio') || has(['dual']);
+      final dub = has([
+        'dublado',
+        'dublada',
+        'dublados',
+        'dubladas',
+        'dub',
+        'nacional',
+        'pt-br',
+        'pt br',
+        'português',
+        'portugues',
+      ]);
+      final leg = has([
+        'legendado',
+        'legendada',
+        'legendados',
+        'legendadas',
+        'leg',
+        'subtitulado',
+        'subtitulada',
+        'original',
+      ]);
+      if (dual || (dub && leg)) return 'Dual Áudio';
+      if (dub) return 'Dublado';
+      if (leg) return 'Legendado';
+      return null;
+    }
+
+    return scan('$name $series') ?? scan(group) ?? 'Áudio não informado';
   }
 
   (String, String) _computeTitleYear() {
@@ -2494,7 +2519,7 @@ Future<List<Item>> tmdbSearchCatalog(String query) async {
   final seen = <String>{};
   for (final t in titles) {
     for (final it in cat.byTitle[t] ?? const <Item>[]) {
-      if (seen.add(it.key)) out.add(it);
+      if (seen.add(it.cardKey)) out.add(it);
       if (out.length >= 120) return out;
     }
   }
@@ -2845,7 +2870,7 @@ List<Item> _parseXtreamVod(_XtreamArgs a) {
   final seen = <String>{};
   return [
     for (final c in data)
-      if (seen.add('${c['stream_id']}'))
+      if (seen.add('${c['stream_id']}|${c['category_id']}'))
         Item(
           name: '${c['name'] ?? ''}',
           group: a.cats['${c['category_id']}'] ?? 'Filmes',
@@ -2872,7 +2897,7 @@ List<Item> _parseXtreamSeries(_XtreamArgs a) {
 
   return [
     for (final c in data)
-      if (seen.add('${c['series_id']}'))
+      if (seen.add('${c['series_id']}|${c['category_id']}'))
         Item(
           name: '${c['name'] ?? ''}',
           group: a.cats['${c['category_id']}'] ?? 'Séries',
@@ -2895,7 +2920,7 @@ List<Item> _parseXtreamLive(_XtreamArgs a) {
   final seen = <String>{};
   return [
     for (final c in data)
-      if (seen.add('${c['stream_id']}'))
+      if (seen.add('${c['stream_id']}|${c['category_id']}'))
         Item(
           name: '${c['name'] ?? ''}',
           group: a.cats['${c['category_id']}'] ?? 'Ao vivo',
@@ -3633,7 +3658,22 @@ Catalog buildCatalog(List<Item> items) {
         if (multiSource) {
           movies.add(_groupVersions(flat));
         } else {
-          movies.addAll(same);
+          // mesmo stream em duas categorias (ex.: Dublados e
+          // Netflix): um card só, presente nas duas categorias
+          // via variantes; título/áudio diferentes nunca colapsam
+          final byCard = <String, Item>{};
+          final cardOrder = <String>[];
+          for (final e in same) {
+            final cur = byCard[e.key];
+            if (cur == null) {
+              byCard[e.key] = e;
+              cardOrder.add(e.key);
+            } else if (cur.group != e.group &&
+                !cur.allVersions.any((v) => v.group == e.group)) {
+              byCard[e.key] = cur.withVariants([...cur.allVersions, e]);
+            }
+          }
+          movies.addAll([for (final k in cardOrder) byCard[k]!]);
         }
       }
     }
@@ -3662,7 +3702,11 @@ Catalog buildCatalog(List<Item> items) {
     final multiSource =
         g.map((e) => e.sourceId).where((s) => s.isNotEmpty).toSet().length > 1;
     if (g.length == 1 || !multiSource) {
-      series.addAll(g);
+      final seenCards = <String>{};
+      series.addAll([
+        for (final e in g)
+          if (seenCards.add(e.cardKey)) e,
+      ]);
     } else {
       series.add(_groupVersions(g));
     }
@@ -3695,7 +3739,7 @@ Catalog buildCatalog(List<Item> items) {
         if (v.group == i.group) continue;
         gs.add(v.group);
         final list = groupItems['$kindIdx|${v.group}'] ??= [];
-        if (!list.any((e) => e.key == i.key)) list.add(i);
+        if (!list.any((e) => e.cardKey == i.cardKey)) list.add(i);
       }
       final sug = suggested['$kindIdx|${i.group}'] ??= [];
       if (sug.length < 18) sug.add(i);
@@ -3744,7 +3788,7 @@ Catalog buildCatalog(List<Item> items) {
     final t = seriesKey(i.series.isNotEmpty ? i.series : i.name);
     if (t.isEmpty) continue;
     final list = byTitle[t] ??= [];
-    if (list.length < 4) list.add(i);
+    if (list.length < 12) list.add(i);
   }
   // "Em alta" sem API: nota da lista, capa e ano recente no nome.
   // Com chave TMDB, a Home mistura a popularidade já em cache.
@@ -3853,7 +3897,7 @@ Catalog buildCatalog(List<Item> items) {
       ];
     });
     for (final title in titles) {
-      if ((genreSeen[title] ??= {}).add(i.key)) {
+      if ((genreSeen[title] ??= {}).add(i.cardKey)) {
         final list = genreMap[title] ??= [];
         if (list.length < 18) list.add(i);
       }
@@ -3870,7 +3914,7 @@ Catalog buildCatalog(List<Item> items) {
     final list = <Item>[];
     for (final i in searchPool) {
       if (list.length >= 18) break;
-      if (test(i) && seen.add(i.key)) list.add(i);
+      if (test(i) && seen.add(i.cardKey)) list.add(i);
     }
     if (list.length >= minRow) genreRows.add((title, list));
   }
@@ -4010,7 +4054,10 @@ Catalog buildCatalog(List<Item> items) {
     final list = seriesEntriesByTitle[k] ??= [];
     if (list.length < 32 &&
         !list.any((e) =>
-            e.xtreamSeriesId == i.xtreamSeriesId && e.sourceId == i.sourceId)) {
+            e.xtreamSeriesId == i.xtreamSeriesId &&
+            e.sourceId == i.sourceId &&
+            e.audioLabel == i.audioLabel &&
+            e.group == i.group)) {
       list.add(i);
     }
   }
@@ -4166,6 +4213,7 @@ Future<String> catalogFingerprint(List<Item> items) async {
     mix(it.key);
     mix(it.name);
     mix(it.group);
+    mix(it.versionId);
     mix(it.logo);
     mix(it.backdrop);
     if (i % 4000 == 3999) await Future<void>.delayed(Duration.zero);
@@ -4206,7 +4254,7 @@ Future<void> saveFullCatalogCache(
       void addLine(String line) => gz.add(utf8.encode('$line\n'));
 
       addLine('#CINEMAX1\t${jsonEncode({
-            'v': 1,
+            'v': 2,
             'source': s.id,
             'owner': _fullCacheOwner(s),
             'total': items.length,
@@ -4250,6 +4298,7 @@ Future<void> saveFullCatalogCache(
       await tmp.rename(dest.path);
       final now = DateTime.now().millisecondsSinceEpoch;
       _saveFullCacheMeta(key, {
+        'cacheVersion': 2,
         'source': s.id,
         'owner': _fullCacheOwner(s),
         'fp': fingerprint,
@@ -4321,6 +4370,13 @@ Future<(Catalog, String)> _decodeFullCacheFile(
       if (meta['source'] != a.sourceId) {
         // owner legado do painel aceito
         throw 'cache de outra lista/conta';
+      }
+      // Cache v1 foi salvo quando dublado/legendado podiam cair
+      // no mesmo card e uma versão sumia do salvo: rejeita p/
+      // baixar uma vez e salvar completo com as duas versões.
+      // Histórico/perfis/listas não são tocados.
+      if (((meta['v'] as num?)?.toInt() ?? 1) < 2) {
+        throw 'cache antigo sem as duas versões';
       }
       expectedTotal = (meta['total'] as num?)?.toInt() ?? -1;
       fingerprint = '${meta['fp'] ?? ''}';
@@ -4675,15 +4731,18 @@ class AppState {
   /// credencial e nunca pode ir p/ nuvem — e continua aceito na
   /// leitura até o próximo toque migrar o item.
   static bool isFav(Item it) =>
-      favs.contains(it.contentId) || favs.contains(it.key);
+      favs.contains(it.versionId) ||
+      favs.contains(it.contentId) ||
+      favs.contains(it.key);
 
   static void toggleFav(Item it) {
     final f = favs;
     if (isFav(it)) {
+      f.remove(it.versionId);
       f.remove(it.contentId);
       f.remove(it.key);
     } else {
-      f.add(it.contentId);
+      f.add(it.versionId);
     }
     prefs.setStringList('favs_$pid', f.toList());
   }
@@ -5296,6 +5355,10 @@ Future<void> _loadSourceItems(
   final previous = AppState.sourceItems[s.id] ??
       (AppState.loadedSourceId == s.id ? AppState.items : const <Item>[]);
   var showingStale = previous.isNotEmpty;
+  // Migração única do cache v1->v2: mesmo com lista salva e
+  // conferência não vencida, baixa uma vez p/ a versão que o
+  // cache antigo escondia (dublado) voltar ao catálogo.
+  var cacheMigrationDue = prefs.getBool('catalog_v2_${s.id}') != true;
   try {
     if (prefs.containsKey('cache_${s.id}')) {
       unawaited(prefs.remove('cache_${s.id}'));
@@ -5345,6 +5408,8 @@ Future<void> _loadSourceItems(
       stage('Abrindo lista completa salva…');
       final full = await loadFullCatalogCache(s);
       if (full != null) {
+        prefs.setBool('catalog_v2_${s.id}', true);
+        cacheMigrationDue = false;
         AppState.sourceItems[s.id] =
             full.$1.allItems.map((e) => e.withSourceId(s.id)).toList();
         AppState.sourceComplete[s.id] = full.$2;
@@ -5365,11 +5430,15 @@ Future<void> _loadSourceItems(
     // Abertura (refresh=false) com catálogo salvo nunca baixa:
     // entra direto no salvo. Fundo só baixa com conferência
     // vencida; manual (force) sempre pode.
-    if (showingStale && !force && (!refresh || !providerCheckDue(s))) {
+    if (showingStale &&
+        !cacheMigrationDue &&
+        !force &&
+        (!refresh || !providerCheckDue(s))) {
       scheduleProviderCheck();
       return;
     }
     if (showingStale &&
+        !cacheMigrationDue &&
         !force &&
         AppState.catalogComplete &&
         stabilitySafeMode) {
@@ -5573,6 +5642,7 @@ Future<void> _loadSourceItems(
     final fingerprint = await catalogFingerprint(items);
     {
       if (background &&
+          !cacheMigrationDue &&
           !force &&
           showingStale &&
           (AppState.sourceComplete[s.id] ?? AppState.catalogComplete)) {
@@ -5625,6 +5695,7 @@ Future<void> _loadSourceItems(
     {
       await saveFullCatalogCache(s, AppState.items, fingerprint,
           complete: AppState.catalogComplete);
+      prefs.setBool('catalog_v2_${s.id}', true);
       scheduleProviderCheck();
     }
     // cache enxuto p/ a próxima abertura imediata (escolhido no
@@ -5822,8 +5893,8 @@ Future<void> _loadAllEnabledSourcesNow({
       final key = it.kind == Kind.series &&
               it.xtreamSeriesId.isNotEmpty &&
               it.url.isEmpty
-          ? 'xshow|${it.sourceId}|${it.xtreamSeriesId}'
-          : '${it.contentId}|${it.audioLabel}';
+          ? 'xshow|${it.sourceId}|${it.xtreamSeriesId}|${it.audioLabel}|${it.group}'
+          : '${it.contentId}|${it.audioLabel}|${it.group}';
       if (!copiesById.containsKey(key)) unionOrder.add(key);
       (copiesById[key] ??= []).add(it);
     }
@@ -5850,7 +5921,7 @@ Future<void> _loadAllEnabledSourcesNow({
         ? winner.withVariants([
             winner,
             for (final c in copies)
-              if (!identical(c, winner) && c.key != winner.key) c,
+              if (!identical(c, winner) && c.cardKey != winner.cardKey) c,
           ])
         : winner);
   }
@@ -7511,6 +7582,34 @@ class Poster extends StatelessWidget {
                                 ),
                               ),
                             ),
+                          // Selo da versão: dublado e legendado são
+                          // cards separados e precisam se distinguir
+                          // na grade/busca/Home (pôster igual).
+                          if (!horizontal &&
+                              item.kind != Kind.live &&
+                              audio != 'Áudio não informado')
+                            Positioned(
+                              top: 4,
+                              left: 4,
+                              child: IgnorePointer(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black87,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    audio,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
                           if (fav)
                             const Positioned(
                               top: 4,
@@ -7602,9 +7701,10 @@ class Poster extends StatelessWidget {
                         ),
                       ),
                     ),
-                    // Continuar vertical: episódio + versão exata
-                    // (Dublado/Legendado) embaixo do nome.
-                    if (prog > 0 && metaLine.isNotEmpty)
+                    // Versão exata (Dublado/Legendado) embaixo do
+                    // nome; no Continuar, episódio + versão.
+                    if (metaLine.isNotEmpty &&
+                        (prog > 0 || audio != 'Áudio não informado'))
                       SizedBox(
                         height: 16,
                         child: Text(
@@ -11376,7 +11476,7 @@ class _DetailPageState extends State<DetailPage> {
       for (final e in list) {
         if (out.length >= 24) return;
         if (e.kind != widget.item.kind) continue;
-        if (seen.add(e.key)) out.add(e);
+        if (seen.add(e.cardKey)) out.add(e);
       }
     }
 
@@ -12297,12 +12397,16 @@ List<Item> dedupeSeries(List<Item> list) {
     // Temporada cadastrada como série separada no painel vira um
     // card só (mesmo título/áudio/ano); sem marcador de temporada,
     // cada series_id continua seu card (não mistura homônimas).
+    // Mesmo series_id em categoria dublada e legendada são DOIS
+    // cards (antes a chave era só o id e um sumia); sem marcador
+    // de áudio, categorias diferentes também não colapsam.
     final k = i.xtreamSeriesId.isNotEmpty
         ? (seasonMarkerOf(i) != null
             ? 'xt|${seriesKey(i.series.isNotEmpty ? i.series : i.name)}'
                 '|${i.audioLabel}|${_yearAnyRe.firstMatch(i.name)?.group(0) ?? ''}'
-            : 'x${i.xtreamSeriesId}')
-        : '${seriesKey(i.series.isNotEmpty ? i.series : i.name)}|${i.audioLabel}';
+            : 'x${i.xtreamSeriesId}|${i.audioLabel}')
+        : '${seriesKey(i.series.isNotEmpty ? i.series : i.name)}|${i.audioLabel}'
+            '${i.audioLabel == 'Áudio não informado' ? '|${seriesKey(i.group)}' : ''}';
     final cur = byKey[k];
     if (cur == null) {
       byKey[k] = i;
@@ -12318,16 +12422,28 @@ List<Item> dedupeSeries(List<Item> list) {
           ? i
           : cur;
       final donor = identical(winner, i) ? cur : i;
-      byKey[k] = winner.withArtwork(
-        logo: isBadArtworkUrl(winner.logo, backdrop: false) &&
-                !isBadArtworkUrl(donor.logo, backdrop: false)
-            ? donor.logo
-            : null,
-        backdrop: isBadArtworkUrl(winner.backdrop, backdrop: true) &&
-                !isBadArtworkUrl(donor.backdrop, backdrop: true)
-            ? donor.backdrop
-            : null,
-      );
+      // mesmo series_id em outra categoria: card presente nas
+      // duas categorias via variantes (sem duplicar o card)
+      final mergedVariants = <Item>[
+        ...winner.allVersions,
+        if (winner.xtreamSeriesId.isNotEmpty &&
+            donor.xtreamSeriesId == winner.xtreamSeriesId &&
+            donor.group != winner.group &&
+            !winner.allVersions.any((v) => v.group == donor.group))
+          donor,
+      ];
+      byKey[k] = winner
+          .withVariants(mergedVariants.length > 1 ? mergedVariants : const [])
+          .withArtwork(
+            logo: isBadArtworkUrl(winner.logo, backdrop: false) &&
+                    !isBadArtworkUrl(donor.logo, backdrop: false)
+                ? donor.logo
+                : null,
+            backdrop: isBadArtworkUrl(winner.backdrop, backdrop: true) &&
+                    !isBadArtworkUrl(donor.backdrop, backdrop: true)
+                ? donor.backdrop
+                : null,
+          );
     }
   }
   // nome limpo calculado uma vez por série (antes rodava regex a cada
@@ -12841,7 +12957,10 @@ class _BrowsePageState extends State<BrowsePage> {
       _favVersion = AppState.catalogVersion;
       final favs = AppState.favs;
       _favList = cat.searchPool
-          .where((i) => favs.contains(i.contentId) || favs.contains(i.key))
+          .where((i) =>
+              favs.contains(i.versionId) ||
+              favs.contains(i.contentId) ||
+              favs.contains(i.key))
           .toList();
     }
     return _favList!;
@@ -13389,7 +13508,8 @@ class _BrowsePageState extends State<BrowsePage> {
                                     ),
                                     itemCount: min(shown.length, _gridLimit),
                                     itemBuilder: (_, i) => Poster(
-                                      key: ValueKey('grade-${shown[i].key}'),
+                                      key:
+                                          ValueKey('grade-${shown[i].cardKey}'),
                                       item: shown[i],
                                       horizontal: widget.kind == Kind.live,
                                       width: posterCardWidth,
@@ -13712,7 +13832,7 @@ class _SearchPageState extends State<SearchPage> {
             final it = cat.searchPool[i];
             if (it.searchText.contains(needle) ||
                 MetadataCache.searchTextFor(it).contains(needle)) {
-              if (seen.add(it.key)) out.add(it);
+              if (seen.add(it.cardKey)) out.add(it);
             }
           }
           await Future<void>.delayed(Duration.zero);
@@ -13732,7 +13852,7 @@ class _SearchPageState extends State<SearchPage> {
         results = [
           ...out,
           for (final it in remote)
-            if (seen.add(it.key)) it,
+            if (seen.add(it.cardKey)) it,
         ].take(120).toList();
       });
     });
@@ -13956,7 +14076,7 @@ class _SearchPageState extends State<SearchPage> {
                               ),
                               itemCount: min(results.length, 120),
                               itemBuilder: (_, i) => Poster(
-                                key: ValueKey('busca-${results[i].key}'),
+                                key: ValueKey('busca-${results[i].cardKey}'),
                                 item: results[i],
                                 width: posterCardWidth,
                                 focusNode: _resultNode(i),
@@ -14787,7 +14907,7 @@ const _seasonWords = <String, (List<String>, List<String>)>{
   final scored = <(int, Item)>[];
   final seen = <String>{};
   void consider(Item it, {int bonus = 0}) {
-    if (it.kind == Kind.live || !seen.add(it.key)) return;
+    if (it.kind == Kind.live || !seen.add(it.cardKey)) return;
     final t = it.searchText;
     var score = bonus;
     if (strong.any(t.contains)) score += 5;
@@ -15138,7 +15258,8 @@ class _HomePageState extends State<HomePage> {
     final shown = min(row.items.length, 18);
     if (col >= shown) return '$rowId|ver-tudo';
     final item = row.items[col];
-    final occ = row.items.take(col).where((e) => e.key == item.key).length;
+    final occ =
+        row.items.take(col).where((e) => e.cardKey == item.cardKey).length;
     return '$rowId|${item.key}|$occ';
   }
 
@@ -16239,9 +16360,9 @@ class _HomePageState extends State<HomePage> {
     final cardKeys = <String>[
       for (var i = 0; i < shown; i++)
         () {
-          final occ = seenKeys[list[i].key] ?? 0;
-          seenKeys[list[i].key] = occ + 1;
-          return occ == 0 ? list[i].key : '${list[i].key}#$occ';
+          final occ = seenKeys[list[i].cardKey] ?? 0;
+          seenKeys[list[i].cardKey] = occ + 1;
+          return occ == 0 ? list[i].cardKey : '${list[i].cardKey}#$occ';
         }(),
     ];
     // Sem GlobalKey por fileira: na rolagem longa a lista preguiçosa
